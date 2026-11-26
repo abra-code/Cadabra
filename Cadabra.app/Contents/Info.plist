@@ -52,6 +52,12 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>2.1.2</string>
+	<key>CommandChatEnablesACP</key>
+	<true/>
+	<key>CommandEngineLinuxRequires</key>
+	<array>
+		<string>libwebkitgtk-6.0.so.4</string>
+	</array>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.6</string>
 	<key>NSAppleEventsUsageDescription</key>
