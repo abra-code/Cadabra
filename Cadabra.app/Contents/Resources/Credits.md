@@ -1,13 +1,9 @@
 Cadabra - macOS app to run large language models locally\
 <https://github.com/abra-code/AIChatApp>
 
-Built with OMC engine:\
-<https://github.com/abra-code/OMC>\
-*OMC is a low-code app builder for macOS*
+Built with [Command Workshop](https://github.com/abra-code/OMC), a low-code toolkit for creating apps with scripts.
 
-Built with ActionUI:\
-<https://github.com/abra-code/ActionUI>\
-*ActionUI is a JSON to SwiftUI interface builder*
+Uses [ActionUI](https://github.com/abra-code/ActionUI), which builds native user interfaces from JSON.
 
 Cadabra uses llama-server from Llama.cpp:\
 <https://github.com/ggml-org/llama.cpp/>\
