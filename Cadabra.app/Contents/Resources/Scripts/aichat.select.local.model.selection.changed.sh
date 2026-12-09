@@ -215,6 +215,16 @@ ${warn}Best for short, bounded work - quick questions, summaries, rewriting. For
     if [ "$engine" = "gguf" ]; then
         split_count="$(gguf_split_count "$selected_path")"
         [ -n "$split_count" ] && size_note=" in ${split_count} files"
+        # A model whose engine reads part of it on demand needs less memory than its files
+        # (gguf_memory_bytes), and that smaller figure is the one the RAM warning uses.
+        memory_bytes="$(gguf_memory_bytes "$selected_path")"
+        case "$memory_bytes" in ''|*[!0-9]*) memory_bytes="$model_size" ;; esac
+        case "$model_size" in ''|*[!0-9]*) model_size=0 ;; esac
+        if [ "$memory_bytes" -lt "$model_size" ]; then
+            memory_gb=$(printf "%.2f" \
+                "$(echo "scale=4; $memory_bytes / (1024*1024*1024)" | /usr/bin/bc -l 2>/dev/null)")
+            size_note="${size_note}, about ${memory_gb} GB in memory"
+        fi
     fi
     info="**Model:**    ${filename}${br}
 **Engine:**   ${engine_label}${br}

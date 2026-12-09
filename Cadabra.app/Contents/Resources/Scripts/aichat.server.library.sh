@@ -366,7 +366,7 @@ scan_engine_footprints() {
         mpath="${margs##*--model }"
         case "$mpath" in *.gguf*) mpath="${mpath%%.gguf*}.gguf" ;; *) continue ;; esac
         [ -f "$mpath" ] || continue
-        msize=$(gguf_model_bytes "$mpath")   # every part of a split model
+        msize=$(gguf_memory_bytes "$mpath")   # all parts, less what is read on demand
         [ -n "$msize" ] || continue
         charge=$(( msize / 1048576 * 115 / 100 + 768 ))
         others_mib=$(( others_mib + charge ))
@@ -542,7 +542,7 @@ EOF
     [ -n "$TUNE_BASE_RESERVE_MB" ] && fit_target_mib=$(( TUNE_BASE_RESERVE_MB + others_mib ))
     [ -n "$TUNE_FIT_TARGET_MB" ] && fit_target_mib="$TUNE_FIT_TARGET_MB"
 
-    local model_mib=$(( $(gguf_model_bytes "$model_path") / 1048576 ))
+    local model_mib=$(( $(gguf_memory_bytes "$model_path") / 1048576 ))
     local budget_mib=$(( cap_mib - fit_target_mib ))
     local args
 
@@ -1107,7 +1107,7 @@ launch_model_on_port() {
 
     local KV=q8_0
     local model_size mem_args
-    model_size=$(gguf_model_bytes "$model_path")   # every part of a split model
+    model_size=$(gguf_memory_bytes "$model_path")   # all parts, less what is read on demand
 
     # Lock across scan + spawn so a concurrent window's launch can't scan a world in
     # which our server doesn't exist yet (and vice versa).

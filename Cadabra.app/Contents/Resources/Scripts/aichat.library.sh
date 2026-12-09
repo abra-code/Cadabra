@@ -501,6 +501,39 @@ EOF
     printf '%s\n' "$_total"
 }
 
+# gguf_memory_bytes <path> -> the bytes of the model that llama.cpp loads, for every decision
+# about memory: its files (gguf_model_bytes) less the lookup table some architectures carry
+# that llama.cpp reads on demand from disk instead (gguf_lazy_bytes.py says which, and why).
+# For Qwen4-35B-A3B UD-IQ2_XS that is 12.0 of 22.8 GiB, which decides whether it fits a 32 GB
+# Mac. The file size is still what the picker shows and what a download or delete counts.
+gguf_memory_bytes() {
+    local _total="$(gguf_model_bytes "$1")"
+    local _py="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
+    local _reader="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/gguf_lazy_bytes.py"
+    if [ ! -x "$_py" ] || [ ! -f "$_reader" ]; then
+        printf '%s\n' "$_total"
+        return 0
+    fi
+    # The table can be in any part of a split model, so every part is read. Paths go one per
+    # line into the positional parameters, which keeps their spaces.
+    local _parts="$(gguf_part_paths "$1")"
+    local _part
+    set --
+    while IFS= read -r _part; do
+        [ -n "$_part" ] && set -- "$@" "$_part"
+    done <<EOF
+$_parts
+EOF
+    [ $# -gt 0 ] || { printf '%s\n' "$_total"; return 0; }
+    # -B: no bytecode written into the signed bundle. -I: nothing from the environment.
+    local _lazy="$("$_py" -I -B "$_reader" "$@" 2>/dev/null)"
+    case "$_lazy" in ''|*[!0-9]*) _lazy=0 ;; esac
+    if [ "$_lazy" -gt "$_total" ]; then
+        _lazy=0
+    fi
+    printf '%s\n' "$(( _total - _lazy ))"
+}
+
 # gguf_split_problem <path> -> why a part of a split model cannot be loaded as given, as text
 # for an alert: it is not the first part, or parts are missing. Nothing when neither is true.
 gguf_split_problem() {

@@ -495,6 +495,17 @@ foundation_open_settings() {
 	/usr/bin/open "x-apple.systempreferences:com.apple.Siri-Settings.extension"
 }
 
+# model_memory_bytes <path> [engine] -> the bytes the model takes in memory once loaded, for the
+# RAM warning: model_bytes, less what a GGUF model's engine reads on demand from disk instead
+# (gguf_memory_bytes). MLX loads all of its shards.
+model_memory_bytes() {
+	local _eng="${2:-$(model_engine "$1")}"
+	case "$_eng" in
+		gguf) gguf_memory_bytes "$1" ;;
+		*)    model_bytes "$1" "$_eng" ;;
+	esac
+}
+
 # model_bytes <path> [engine] -> on-disk size in bytes (0 if unknown).
 # GGUF is its file, or all the parts of a split one; MLX is the SUM of its shards. find (not a
 # top-level glob) so a repo that nests its shards is still measured - a 30GB model reported as 0

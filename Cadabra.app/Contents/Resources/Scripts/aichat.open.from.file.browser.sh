@@ -14,7 +14,7 @@ if [ -n "$OMC_DLG_CHOOSE_FILE_PATH" ]; then
     # stat here would size an MLX model at ~320 bytes (the directory entry): non-zero, so it
     # clears warn_ram_pressure_for_new_model's `-gt 0` guard, then never trips the threshold -
     # the warning silently never fires for exactly the models big enough to need it.
-    new_bytes=$(model_bytes "$selected_path")
+    new_bytes=$(model_memory_bytes "$selected_path")
     model_label=$(model_display_label "$selected_path")
     warn_ram_pressure_for_new_model "$new_bytes" "$model_label"
     if [ $? -ne 0 ]; then

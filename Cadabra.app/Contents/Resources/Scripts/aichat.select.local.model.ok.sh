@@ -138,7 +138,7 @@ if [ -n "$switch_win" ]; then
     # session's servers and working directory are chosen.
     if [ -z "$current" ] && [ -z "$(pb_get "aichatv2_agent_${switch_win}")" ]; then
         first_engine=$(model_engine "$selected_path")
-        first_bytes=$(model_bytes "$selected_path" "$first_engine")
+        first_bytes=$(model_memory_bytes "$selected_path" "$first_engine")
         first_label=$(model_display_label "$selected_path")
         warn_ram_pressure_for_new_model "$first_bytes" "$first_label"
         if [ $? -ne 0 ]; then
@@ -231,7 +231,7 @@ if [ -n "$switch_win" ]; then
         # the running ones, because nothing has been stopped yet and this warning is shown before
         # anything is. A switch that would fit only after the outgoing model is gone can still be
         # warned about; the user is the one who knows they are replacing rather than adding.
-        new_bytes=$(model_bytes "$selected_path" "$new_engine")
+        new_bytes=$(model_memory_bytes "$selected_path" "$new_engine")
         model_label=$(model_display_label "$selected_path")
         warn_ram_pressure_for_new_model "$new_bytes" "$model_label"
         if [ $? -ne 0 ]; then
@@ -265,7 +265,7 @@ activate_if_model_running "$selected_path" "$window_uuid" && exit 0
 # ── RAM check ────────────────────────────────────────────────────────────────
 # Check before closing the window so the user can pick a different model if they cancel.
 
-new_bytes=$(model_bytes "$selected_path")
+new_bytes=$(model_memory_bytes "$selected_path")
 model_label=$(model_display_label "$selected_path")
 warn_ram_pressure_for_new_model "$new_bytes" "$model_label"
 if [ $? -ne 0 ]; then
