@@ -443,6 +443,23 @@ retiring_discount_mib() {
     echo "$want"
 }
 
+# llama_copy_load_args - the llama-server option that loads the model by reading it into
+# memory instead of mapping the file (a "copy-load" below). llama.cpp build 12977 replaced
+# --no-mmap with --load-mode and refuses the old spelling with "invalid argument", so a launch
+# that passes it ends before it loads anything. Only the bundled build matters: a released
+# Cadabra never goes back to an older llama.cpp. Tests/81-llama-launch-args.test.sh asks the
+# bundled llama-server to accept it, so a future rename fails there first.
+llama_copy_load_args="--load-mode none"
+
+# llama_args_copy_load <args> -> 0 when <args> copy-load the model, which is what earns a
+# launch its longer health wait.
+llama_args_copy_load() {
+    case " $1 " in
+        *" $llama_copy_load_args "*) return 0 ;;
+    esac
+    return 1
+}
+
 # ---------------------------------------------------------------------------------------
 # GPU memory policy (Apple Silicon).
 #
@@ -462,7 +479,7 @@ retiring_discount_mib() {
 # whose file is near or above the cap fails every command buffer with
 # kIOGPUCommandBufferCallbackErrorOutOfMemory no matter how few layers it offloads
 # (observed with gemma-4-31B Q4_K_M, 17.8 GiB, on the 24 GB M5: -ngl 8 still OOMs;
-# --no-mmap fixes it).
+# a copy-load fixes it).
 #
 # compute_server_memory_args <model_path> [retiring_model_path] [retiring_window]
 # Echoes the llama-server arguments implementing the policy:
@@ -470,7 +487,7 @@ retiring_discount_mib() {
 #                       footprint of every live sibling server, less the one engine the
 #                       caller says it is about to stop (clamped - see the body)
 #   --fit-ctx 8192      --fit may shrink the context this far before dropping GPU layers
-#   [--no-mmap]         added when the file might not fully offload inside the budget,
+#   [--load-mode none]  a copy-load, added when the file might not fully offload inside the budget,
 #                       so only the layers that actually run on the GPU get wired
 # Context size is deliberately NOT set: -c defaults to the model's own training limit
 # and --fit shrinks it against MEASURED device memory (KV + compute buffers included),
@@ -536,9 +553,9 @@ EOF
         # abort the server. Go explicit CPU with a modest context instead: slow, but the
         # display stays alive and nothing crashes. --no-op-offload keeps per-op traffic
         # off the already-saturated GPU.
-        # --no-mmap also here: it is unverified whether Metal wraps the mapped file at
+        # A copy-load also here: it is unverified whether Metal wraps the mapped file at
         # -ngl 0, and it makes the launch pick up the size-scaled health-wait limit.
-        args="--fit off -ngl 0 --no-op-offload --no-mmap --ctx-size ${TUNE_CTX:-16384}"
+        args="--fit off -ngl 0 --no-op-offload $llama_copy_load_args --ctx-size ${TUNE_CTX:-16384}"
         [ -n "$TUNE_EXTRA_ARGS" ] && args="$args $TUNE_EXTRA_ARGS"
         srvlog "MEMPOLICY CPU-FALLBACK ram=${ram_mib} cap=${cap_mib} reserve=${reserve_mib} others=${others_mib} retiring=${retiring_mib} target=${fit_target_mib} model_mib=${model_mib} budget=${budget_mib} args=[$args]"
         echo "$args"
@@ -550,7 +567,7 @@ EOF
     [ -n "$TUNE_NO_MMAP" ] && no_mmap="$TUNE_NO_MMAP"
 
     args="--fit-target $fit_target_mib --fit-ctx 8192"
-    [ "$no_mmap" = "1" ] && args="$args --no-mmap"
+    [ "$no_mmap" = "1" ] && args="$args $llama_copy_load_args"
     [ -n "$TUNE_CTX" ] && args="$args --ctx-size $TUNE_CTX"
     [ -n "$TUNE_EXTRA_ARGS" ] && args="$args $TUNE_EXTRA_ARGS"
 
@@ -836,7 +853,7 @@ prune_server_registry() { # <front_pid>
 # wait_for_server <win_uuid> <port> [limit_seconds] [model_label] [server_pid] - poll /health on
 # <port> until ready or time out with an alert. 0 = ready, 13 = timeout, 12 = the process
 # <server_pid> ended first (no alert: the caller reports it).
-# limit_seconds defaults to 30; launches that pass --no-mmap hand in a size-scaled limit
+# limit_seconds defaults to 30; copy-load launches hand in a size-scaled limit
 # because the model file is read and copied instead of mapped.
 #
 # <model_label> is only ever read by the ten-second note below, which is why it is optional and
@@ -869,7 +886,7 @@ wait_for_server() {
         elif [ "$seconds_count" -eq 10 ]; then
             # Ten seconds in, said in the overlay the load is already showing rather than in the
             # window title, which is the app's name and no longer reports anything (see the note
-            # in aichat.library.sh). A big model mapped with --no-mmap is given up to 300 s, and
+            # in aichat.library.sh). A big copy-loaded model is given up to 300 s, and
             # a spinner that has not changed in five minutes is indistinguishable from one that
             # is stuck.
             chat_loading_overlay_note "$win" "Still loading ${label:-the model}…"
@@ -879,9 +896,35 @@ wait_for_server() {
     return "$result"
 }
 
-# report_server_launch_failure — alert + return 11 (unsupported / bad gguf).
+# llama_log_errors <log> -> what llama-server said about why it stopped: its last lines that
+# report an error, at most four, or its last three lines when none does. Nothing for a missing
+# or empty log. The log is the server's own output (launch_model_on_port writes it).
+llama_log_errors() {
+    [ -s "$1" ] || return 0
+    local _lines="$(/usr/bin/grep -i -E 'error|failed|invalid|exception|abort|unknown|not supported|unsupported' "$1" 2>/dev/null \
+        | /usr/bin/tail -n 4)"
+    if [ -z "$_lines" ]; then
+        _lines="$(/usr/bin/tail -n 3 "$1" 2>/dev/null)"
+    fi
+    # The timestamp and level prefix of llama.cpp's log lines ("0.00.045.932 E ") is noise in
+    # an alert.
+    printf '%s\n' "$_lines" | /usr/bin/sed -E 's/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+ [A-Z] +//' | /usr/bin/cut -c1-300
+}
+
+# report_server_launch_failure [log] - alert + return 11 (unsupported / bad gguf). With the
+# server's log, the alert quotes what llama-server said, which is usually the whole answer: an
+# option this build does not know, an architecture it does not support, a file it cannot read.
 report_server_launch_failure() {
-    local message="llama-server failed to launch! \n\nVerify if the selected large language model is supported by llama.cpp engine."
+    local message="llama-server failed to launch!
+
+Verify the selected large language model is supported by llama.cpp engine."
+    local details="$(llama_log_errors "$1")"
+    if [ -n "$details" ]; then
+        message="${message}
+
+llama-server said:
+${details}"
+    fi
     "$alert" --level "stop" --title "$APPLET_NAME" --ok "OK" "$message"
     return 11
 }
@@ -954,26 +997,37 @@ llama_denials_summary() {
         | /usr/bin/awk '!seen[$0]++ { out = out (n++ ? "; " : "") $0 } n == 3 { exit } END { printf "%s", out }'
 }
 
-# report_server_ended <sandboxed> <server_pid> <port> <win>  ->  the alert for a server that ended
-# instead of answering: blocked by its sandbox when the log shows a refusal, else the model.
-# The system does not log every refusal (about half of them, in repeated runs), and none when the
-# profile itself is refused, so with the sandbox on and nothing in the log the alert names both
-# possible causes.
+# report_server_ended <sandboxed> <server_pid> <port> <win> [server_log]  ->  the alert for a
+# server that ended instead of answering: blocked by its sandbox when the log shows a refusal,
+# else the model. The system does not log every refusal (about half of them, in repeated runs),
+# and none when the profile itself is refused, so with the sandbox on and nothing in the log the
+# alert names both possible causes. With <server_log>, what llama-server itself said is quoted.
 report_server_ended() {
     local _refused=""
     if [ "$1" = "true" ]; then
         _refused="$(llama_denials_summary "$2")"
+    fi
+    if [ -n "$5" ] && [ -s "$5" ]; then
+        echo "llama-server output (last lines):"
+        /usr/bin/tail -n 20 "$5"
     fi
     if [ -z "$_refused" ] && [ "$1" = "true" ]; then
         srvlog "LAUNCH ended, no refusal logged server=$2 port=$3 win=$4"
         local _either="llama-server failed to launch.
 
 Either the model is not supported by the llama.cpp engine, or the engine's sandbox stopped it. To rule out the sandbox, turn off \"Run Engine in Sandbox\" in Select Local Model and try again."
+        local _details="$(llama_log_errors "$5")"
+        if [ -n "$_details" ]; then
+            _either="${_either}
+
+llama-server said:
+${_details}"
+        fi
         "$alert" --level "stop" --title "$APPLET_NAME" --ok "OK" "$_either"
         return 0
     fi
     if [ -z "$_refused" ]; then
-        report_server_launch_failure
+        report_server_launch_failure "$5"
         return 0
     fi
     srvlog "LAUNCH blocked by sandbox server=$2 port=$3 win=$4 refused=[$_refused]"
@@ -1085,8 +1139,24 @@ To load it without one, turn off \"Run Engine in Sandbox\" in Select Local Model
         llama_denials_watch "$port"
     fi
 
+    # The server's own output goes to a file of this port's, so a launch that fails can quote
+    # what llama-server said in its alert (report_server_ended) rather than leave it in a log
+    # nobody is reading. Replaced at each launch on the port; app.did.launch.sh clears old ones
+    # out of the Run folder. Redirected, not piped, so $! stays the server's pid.
+    local server_log="$(cadabra_run_file "llama-server-$port.log")"
+    # Removed rather than truncated: an outgoing server on this port that has not exited yet
+    # keeps writing at its old offset, which would leave NUL bytes in the new server's log.
+    /bin/rm -f "$server_log" 2>/dev/null
+    # A log that cannot be written must not cost the launch: the redirect would fail in the
+    # background job, which then ends at once and reads as a server that failed to start.
+    true 2>/dev/null > "$server_log"
+    if [ $? -ne 0 ]; then
+        srvlog "LAUNCH no server log (cannot write $server_log) port=$port win=$win"
+        server_log=/dev/null
+    fi
+
     # $mem_args is intentionally unquoted: it is a flag string built above (no paths).
-    echo "launching llama-server for $LAUNCHED_MODEL_LABEL on port $port (mem policy: $mem_args, sandbox: $sandboxed)"
+    echo "launching llama-server for $LAUNCHED_MODEL_LABEL on port $port (mem policy: $mem_args, sandbox: $sandboxed, log: $server_log)"
     "$@" "$ls_bin" \
         --host 127.0.0.1 --port "$port" \
         --cache-type-k "$KV" \
@@ -1095,23 +1165,23 @@ To load it without one, turn off \"Run Engine in Sandbox\" in Select Local Model
         --sleep-idle-seconds 600 \
         --model "$model_path" \
         --jinja \
-        $mem_args &
+        $mem_args > "$server_log" 2>&1 &
     local server_pid=$!
     if [ -z "$server_pid" ] || ! { sleep 1; /bin/ps -p "$server_pid" >/dev/null 2>&1; }; then
         launch_lock_release
         llama_denials_stop
-        report_server_ended "$sandboxed" "$server_pid" "$port" "$win"
+        report_server_ended "$sandboxed" "$server_pid" "$port" "$win" "$server_log"
         return 11
     fi
     launch_lock_release
 
-    # --no-mmap loads copy the whole file, so give big models more than the 30 s default:
+    # Copy-loads read the whole file, so give big models more than the 30 s default:
     # 10 s per GiB of model on top of the base, capped at 5 minutes.
     local wait_limit=30
-    case " $mem_args " in *" --no-mmap "*)
+    if llama_args_copy_load "$mem_args"; then
         wait_limit=$(( 30 + model_size / 1073741824 * 10 ))
-        [ "$wait_limit" -gt 300 ] && wait_limit=300 ;;
-    esac
+        [ "$wait_limit" -gt 300 ] && wait_limit=300
+    fi
 
     wait_for_server "$win" "$port" "$wait_limit" "$LAUNCHED_MODEL_LABEL" "$server_pid"
     local r=$?
@@ -1119,7 +1189,7 @@ To load it without one, turn off \"Run Engine in Sandbox\" in Select Local Model
     if [ "$r" = 12 ]; then
         # It started and then ended while loading the model (a file it could not read, a model
         # it does not support).
-        report_server_ended "$sandboxed" "$server_pid" "$port" "$win"
+        report_server_ended "$sandboxed" "$server_pid" "$port" "$win" "$server_log"
         r=11
     fi
     if [ "$r" = 0 ]; then

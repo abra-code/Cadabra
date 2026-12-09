@@ -102,7 +102,10 @@ def bench_gguf(args):
     # Server stderr goes to a file: a PIPE fills at ~64 KB during long loads (the server
     # logs every health poll) and deadlocks the very models most worth benchmarking.
     logfd, logpath = tempfile.mkstemp(prefix="aichat_bench_srv_", suffix=".log")
-    health_timeout = HEALTH_TIMEOUT_S * (2 if "--no-mmap" in cmd else 1)
+    # A load that copies the model rather than mapping it ("--load-mode none", from
+    # llama_copy_load_args in aichat.server.library.sh) takes longer.
+    copies = any(a == "--load-mode" and b == "none" for a, b in zip(cmd, cmd[1:]))
+    health_timeout = HEALTH_TIMEOUT_S * (2 if copies else 1)
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=logfd)
     os.close(logfd)
     try:

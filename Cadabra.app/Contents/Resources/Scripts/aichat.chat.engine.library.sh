@@ -1129,7 +1129,7 @@ Cadabra's tools are set to run in an AgentVM box, and this conversation started 
 		fi
 	fi
 	# Stamped BEFORE the engine work because that work can run for minutes (up to a 300 s wait for
-	# a large --no-mmap model) and other handlers in this window read the stamp while it is in
+	# a large copy-loaded model) and other handlers in this window read the stamp while it is in
 	# flight. Nothing between here and the launch reads it - the overlay and the button are passed
 	# their labels - so the early stamp is about concurrency, not about this script.
 	#
