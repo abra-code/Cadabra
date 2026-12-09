@@ -6,7 +6,8 @@
 # model picker, which owns the RAM warning and the agentic/regular path choice (auto-loading
 # from here used to force the non-agentic regular chat path).
 # Two shapes, chosen by the format stashed by model.selection.changed:
-#   GGUF - one quant FILE (table 213 selection); AICHAT_MODEL_PATH = that .gguf file.
+#   GGUF - one quant FILE (table 213 selection), or every part of a split one;
+#          AICHAT_MODEL_PATH = that .gguf file (the first part of a split model).
 #   MLX  - the whole repo tree (config + *.safetensors shards + tokenizer); AICHAT_MODEL_PATH =
 #          the snapshot DIRECTORY. Resumes (skips full-size files), cancellable across the whole
 #          operation, with disk + RAM preflight and a shard-completeness check.
@@ -337,7 +338,13 @@ fetch_verified() {
     return 0
 }
 
-# ══ GGUF: single quant file ═══════════════════════════════════════════════════
+# == GGUF: one quant file, or every part of a split one ========================
+# A split model (see "Split GGUF models" in aichat.library.sh) is selected by its first part and
+# downloaded whole: every part, into the same folder, under its own name, because that is where
+# and how llama-server looks for the others. Each part goes through the same staged, size-checked,
+# resumable transfer as a single file does. Parts are committed one at a time, and that is safe:
+# model_engine does not call a split model a model until its last part is in place, so a model
+# that is half here is never listed or loaded.
 download_gguf() {
     local filename="$OMC_ACTIONUI_TABLE_213_COLUMN_3_VALUE"
     echo "GGUF file: $filename"
@@ -346,11 +353,11 @@ download_gguf() {
         exit 0
     fi
 
+    # The first part (or the one file) is what the picker lists and what the operation is named by.
     local dest_path="${hf_cache}/${filename}"
-    # URL-encode the filename (spaces/#/?/% ) so an unusual quant name does not break the URL.
-    local filename_enc="$(printf '%s' "$filename" | /usr/bin/sed 's/%/%25/g; s/ /%20/g; s/#/%23/g; s/?/%3F/g')"
-    local download_url="https://huggingface.co/${repo_id}/resolve/main/${filename_enc}"
-    echo "Destination: $dest_path"
+    local parts="$(gguf_part_paths "$filename")"
+    local part_count="$(printf '%s\n' "$parts" | /usr/bin/awk 'NF { n++ } END { print n + 0 }')"
+    echo "Destination: $dest_path  (${part_count} file(s))"
 
     # Commit to a download: make the window cancellable for the whole operation.
     trap cleanup_dl_state EXIT
@@ -359,53 +366,100 @@ download_gguf() {
     pb_set "$PB_DL_STOP" ""
     pb_set "$PB_DL_PID" ""
 
-    # Probe size AND identity, in one request. The ETag is what lets a leftover staging file be
-    # resumed against the revision it actually came from - see prepare_part.
+    # Probe size AND identity of every part, one request each. The ETag is what lets a leftover
+    # staging file be resumed against the revision it actually came from - see prepare_part.
+    # The results go into plan, one "<size><TAB><etag><TAB><part>" line per part (the part last,
+    # since it is the one field that can hold a space; "-" for a size or ETag not declared).
     "$dialog_tool" "$window_uuid" $DOWNLOAD_BTN_ID omc_disable
     "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Checking download size…"
-    local headers
-    headers="$("$hf_curl" -fsSIL "$download_url" 2>/dev/null | /usr/bin/tr -d '\r')"
-    local total_bytes
-    total_bytes="$(printf '%s\n' "$headers" \
-        | /usr/bin/awk '/^[Cc]ontent-[Ll]ength:/{len=$2} END{print len}')"
-    local file_id
-    file_id="$(printf '%s\n' "$headers" \
-        | /usr/bin/awk '/^[Ee][Tt]ag:/{tag=$2} END{print tag}' | /usr/bin/tr -d '"')"
-    echo "Total bytes: '${total_bytes}'  etag: '${file_id}'"
-    if stop_requested; then stop_exit "cancelled during size probe"; fi
-
-    # Already cached? Asked AFTER the probe, and by SIZE rather than by "a file with that name
-    # exists", which is what let a truncated download from an older build sit here forever: this
-    # path called it cached and never offered to repair it, so the picker went on listing a
-    # corrupt model that clicking Download could not fix. A local file that is not the length
-    # the server declares is not the file the user just asked for.
-    #
-    # With no declared length there is nothing to compare, so an existing file is taken at face
-    # value - the old behavior, kept for the case where it is the only behavior available.
-    if [ -f "$dest_path" ]; then
-        local have
-        have=$(/usr/bin/stat -f%z -L "$dest_path" 2>/dev/null || echo 0)
-        if [ -z "$total_bytes" ] || [ "$have" = "$total_bytes" ]; then
-            echo "File already cached: $dest_path"
-            "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Already downloaded. Load \"${filename%.gguf}\" from the model picker (Select Model)."
-            exit 0
+    local tab="$(printf '\t')"
+    local plan=""
+    local total_bytes=0
+    local sizes_known=1
+    local missing_bytes=0
+    local missing_files=0
+    local part part_enc part_url headers probe_rc part_bytes part_id have
+    local probe_index=0
+    while IFS= read -r part; do
+        [ -n "$part" ] || continue
+        probe_index=$((probe_index + 1))
+        # URL-encode the name (spaces/#/?/% ) so an unusual quant name does not break the URL.
+        part_enc="$(printf '%s' "$part" | /usr/bin/sed 's/%/%25/g; s/ /%20/g; s/#/%23/g; s/?/%3F/g')"
+        part_url="https://huggingface.co/${repo_id}/resolve/main/${part_enc}"
+        headers="$("$hf_curl" -fsSIL "$part_url" 2>/dev/null)"
+        probe_rc=$?
+        headers="$(printf '%s\n' "$headers" | /usr/bin/tr -d '\r')"
+        # curl exit 22 is an HTTP error (404 for a part the repository does not have). For a
+        # split model that means it can never be downloaded whole, so refuse before fetching
+        # anything: parts fetched for a model that cannot complete are GBs nothing lists, loads
+        # or deletes. Other failures (network) go on as before and fail, resumably, in transfer.
+        if [ "$part_count" -gt 1 ] && [ "$probe_rc" = 22 ]; then
+            echo "probe of ${part} failed with HTTP error - refusing a split model that cannot complete"
+            reset_ui
+            "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Part ${probe_index} of ${part_count} (${part##*/}) is not available from Hugging Face, so this model cannot be downloaded whole. Nothing was downloaded."
+            exit 1
         fi
-        echo "cached file is $have bytes, server says $total_bytes - fetching it again"
+        part_bytes="$(printf '%s\n' "$headers" \
+            | /usr/bin/awk '/^[Cc]ontent-[Ll]ength:/{len=$2} END{print len}')"
+        part_id="$(printf '%s\n' "$headers" \
+            | /usr/bin/awk '/^[Ee][Tt]ag:/{tag=$2} END{print tag}' | /usr/bin/tr -d '"')"
+        echo "Part ${part}: bytes '${part_bytes}'  etag: '${part_id}'"
+        if stop_requested; then stop_exit "cancelled during size probe"; fi
+
+        # An unknown size is normalized to empty, which is what tells prepare_part it has
+        # nothing to judge a leftover against and the progress bar that there is no percentage.
+        case "$part_bytes" in
+            ''|*[!0-9]*|0) part_bytes=""; sizes_known=0 ;;
+            *) total_bytes=$((total_bytes + part_bytes)) ;;
+        esac
+
+        # Already here? Asked by SIZE rather than by "a file with that name exists", which is
+        # what let a truncated download from an older build sit here forever: this path called
+        # it cached and never offered to repair it, so the picker went on listing a corrupt model
+        # that clicking Download could not fix. A local file that is not the length the server
+        # declares is not the file the user just asked for.
+        #
+        # With no declared length there is nothing to compare, so an existing file is taken at
+        # face value - the old behavior, kept for the case where it is the only behavior available.
+        if [ -f "${hf_cache}/${part}" ]; then
+            have=$(/usr/bin/stat -f%z -L "${hf_cache}/${part}" 2>/dev/null || echo 0)
+            if [ -n "$part_bytes" ] && [ "$have" != "$part_bytes" ]; then
+                echo "cached ${part} is $have bytes, server says $part_bytes - fetching it again"
+                missing_files=$((missing_files + 1))
+                missing_bytes=$((missing_bytes + part_bytes))
+            fi
+        else
+            missing_files=$((missing_files + 1))
+            [ -n "$part_bytes" ] && missing_bytes=$((missing_bytes + part_bytes))
+        fi
+        # "-" stands for an unknown size or ETag. An empty field cannot be written: a tab is
+        # whitespace to read, so two tabs in a row read as one and every later field shifts.
+        plan="${plan}${part_bytes:--}${tab}${part_id:--}${tab}${part}
+"
+    done <<EOF
+$parts
+EOF
+
+    if [ "$missing_files" -eq 0 ]; then
+        echo "Already cached: $dest_path"
+        "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Already downloaded. Load \"${filename%.gguf}\" from the model picker (Select Model)."
+        exit 0
     fi
 
-    # Disk preflight (see DISK_HEADROOM_GB).
+    # Disk preflight (see DISK_HEADROOM_GB), against what is still missing: a resume of a split
+    # model that already has one part must not be charged for it again.
     local safety_headroom=$((DISK_HEADROOM_GB * 1024 * 1024 * 1024))
-    if [ -n "$total_bytes" ] && [ "$total_bytes" -gt 0 ] 2>/dev/null; then
+    if [ "$missing_bytes" -gt 0 ]; then
         local avail_kb="$(df -Pk "$HOME" | /usr/bin/awk 'NR==2{print $4}')"
         local avail_bytes=$((avail_kb * 1024))
-        local needed=$((total_bytes + safety_headroom))
+        local needed=$((missing_bytes + safety_headroom))
         if [ "$avail_bytes" -lt "$needed" ] 2>/dev/null; then
             reset_ui
             "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Select a model from the list."
             "$alert" --level caution --title "Not Enough Disk Space" \
                 "Not enough disk space to safely download this model.
 
-Model size:       $(format_bytes "$total_bytes")
+Still to download: $(format_bytes "$missing_bytes")
 System headroom:  $(format_bytes "$safety_headroom")
 Available space:  $(format_bytes "$avail_bytes")
 
@@ -420,35 +474,84 @@ macOS needs free space for swap files and system caches. Free up space and try a
     # Download.
     "$dialog_tool" "$window_uuid" $PROGRESS_ID omc_show
     "$dialog_tool" "$window_uuid" $PROGRESS_LABEL_ID omc_show
-    "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Downloading ${filename} from Hugging Face…"
     /bin/mkdir -p "$hf_cache"
 
-    # The running label is transfer_file's to write; this is only the state it starts in. An
-    # unknown size is normalized to empty here, which is what tells prepare_part it has nothing
-    # to judge a leftover against and transfer_file that there is no percentage to show.
-    if [ -n "$total_bytes" ] && [ "$total_bytes" -gt 0 ] 2>/dev/null; then
+    # The progress bar runs across all parts. The running label is transfer_file's to write;
+    # this is only the state it starts in. Without every part's size there is no whole to show
+    # a percentage of.
+    local grand_total=""
+    if [ "$sizes_known" -eq 1 ] && [ "$total_bytes" -gt 0 ]; then
+        grand_total="$total_bytes"
         "$dialog_tool" "$window_uuid" $PROGRESS_ID omc_set_property "total" "100"
         "$dialog_tool" "$window_uuid" $PROGRESS_LABEL_ID "0 B / $(format_bytes "$total_bytes") (0%)"
     else
-        total_bytes=""
         "$dialog_tool" "$window_uuid" $PROGRESS_LABEL_ID "Downloading…"
     fi
 
+    local base_done=0
+    local index=0
     local fetch_rc
-    fetch_verified "$download_url" "$dest_path" "$total_bytes" "$file_id" 0 "$total_bytes"
-    fetch_rc=$?
+    while IFS="$tab" read -r part_bytes part_id part; do
+        [ -n "$part" ] || continue
+        [ "$part_bytes" = "-" ] && part_bytes=""
+        [ "$part_id" = "-" ] && part_id=""
+        index=$((index + 1))
+        if stop_requested; then stop_exit "stopped before $part"; fi
 
-    if stop_requested; then stop_exit "stopped during download"; fi
+        # A part already here at its declared size (the check above) is skipped, so a split
+        # download that failed on its second part resumes there.
+        if [ -f "${hf_cache}/${part}" ]; then
+            have=$(/usr/bin/stat -f%z -L "${hf_cache}/${part}" 2>/dev/null || echo 0)
+            if [ -z "$part_bytes" ] || [ "$have" = "$part_bytes" ]; then
+                echo "skip (complete): $part"
+                base_done=$((base_done + have))
+                continue
+            fi
+        fi
 
-    if [ "$fetch_rc" != 0 ]; then
-        echo "download failed: $fetch_detail"
-        reset_ui
-        # The partial is KEPT, under its staging name where nothing will offer it as a model,
-        # so selecting Download again picks up where this left off. The old code deleted it and
-        # sent the user back to zero bytes.
-        "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Download failed (${fetch_detail}).
+        if [ "$part_count" -gt 1 ]; then
+            "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Downloading ${part} (part ${index} of ${part_count}) from Hugging Face..."
+        else
+            "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Downloading ${part} from Hugging Face…"
+        fi
+        part_enc="$(printf '%s' "$part" | /usr/bin/sed 's/%/%25/g; s/ /%20/g; s/#/%23/g; s/?/%3F/g')"
+        fetch_verified "https://huggingface.co/${repo_id}/resolve/main/${part_enc}" \
+            "${hf_cache}/${part}" "$part_bytes" "$part_id" "$base_done" "$grand_total"
+        fetch_rc=$?
+
+        if stop_requested; then stop_exit "stopped during download"; fi
+
+        if [ "$fetch_rc" != 0 ]; then
+            echo "download failed on ${part}: $fetch_detail"
+            reset_ui
+            # The partial is KEPT, under its staging name where nothing will offer it as a model,
+            # so selecting Download again picks up where this left off. The old code deleted it
+            # and sent the user back to zero bytes. Parts already finished stay too, and a split
+            # model with a part missing is not listed as a model meanwhile.
+            if [ "$part_count" -gt 1 ]; then
+                "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Download failed on part ${index} of ${part_count} (${fetch_detail}).
 
 What was downloaded is kept - select Download again to resume. Check your internet connection and try again."
+            else
+                "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Download failed (${fetch_detail}).
+
+What was downloaded is kept - select Download again to resume. Check your internet connection and try again."
+            fi
+            exit 1
+        fi
+        base_done=$((base_done + ${part_bytes:-0}))
+    done <<EOF
+$plan
+EOF
+
+    # Success is what is on disk, not that the loop ended: a part the loop skipped by mistake
+    # would otherwise be reported as downloaded while the model cannot load.
+    local still_missing
+    still_missing="$(gguf_parts_missing "$dest_path")"
+    if [ -n "$still_missing" ]; then
+        echo "download ended with files missing: $still_missing"
+        reset_ui
+        "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Download incomplete: $(printf '%s\n' "$still_missing" | /usr/bin/awk 'NF { n++ } END { print n + 0 }') of ${part_count} file(s) did not arrive. Select Download again to retry."
         exit 1
     fi
 

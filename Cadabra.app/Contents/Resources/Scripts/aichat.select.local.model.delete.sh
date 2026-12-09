@@ -2,9 +2,10 @@
 # aichat.select.local.model.delete.sh
 # Deletes the selected model, dispatching on engine because the two engines have different
 # SHAPES on disk (the same distinction model_engine exists to make): a GGUF model is a single
-# FILE, an MLX model is a DIRECTORY of *.safetensors shards.
+# FILE (or the part files of a split model), an MLX model is a DIRECTORY of *.safetensors shards.
 #
-#   GGUF: delete the file, and offer the parent folder when the file is all that is in it.
+#   GGUF: delete the file, or every part of a split model, and offer the parent folder when
+#         the model's files are all that is in it.
 #   MLX:  delete the model directory - but in the Hugging Face cache, escalate to the REPO
 #         directory when it holds a single revision. A snapshot folder holds only SYMLINKS
 #         into ../../blobs, so removing it on its own frees nothing while telling the user a
@@ -281,21 +282,32 @@ hf_reclaim_after_delete() {
     prune_orphan_blobs "$repo_dir"
 }
 
-# ── GGUF: the model is a single FILE ───────────────────────────────────────────
+# -- GGUF: the model is a single FILE, or the parts of a split one -------------
 
-# count_visible_items <dir> -> "<count> <yes|no>", the second field saying whether the one
-# item found is the selected model. Hidden entries (.DS_Store and friends) are ignored.
+# The selected model's files: the one .gguf, or every part of a split model (see "Split GGUF
+# models" in aichat.library.sh). Set by delete_gguf before anything reads them.
+model_files=""        # one path per line
+model_files_set=""    # the same paths, each in [brackets], for membership tests
+model_file_count=0
+
+# count_visible_items <dir> -> "<count> <yes|no>", the second field saying whether the items
+# found are exactly the selected model's files and nothing else. Hidden entries (.DS_Store and
+# friends) are ignored.
 count_visible_items() {
     local dir="$1"
     local _count=0
-    local _sole_match="no"
+    local _matched=0
     local _item
     while IFS= read -r _item; do
         [ -n "$_item" ] || continue
         _count=$((_count + 1))
-        [ "$_item" = "$selected_path" ] && _sole_match="yes"
+        case "$model_files_set" in *"[$_item]"*) _matched=$((_matched + 1)) ;; esac
     done <<< "$(/usr/bin/find "$dir" -mindepth 1 -maxdepth 1 ! -name '.*' 2>/dev/null)"
-    echo "$_count $_sole_match"
+    if [ "$_count" -eq "$_matched" ] && [ "$_count" -eq "$model_file_count" ]; then
+        echo "$_count yes"
+    else
+        echo "$_count no"
+    fi
 }
 
 # delete_gguf -> 0 if a deletion was attempted (caller reloads the table), 1 if nothing was
@@ -313,29 +325,69 @@ $selected_path"
 
     local filename=$(/usr/bin/basename "$selected_path")
     local parent_dir=$(/usr/bin/dirname "$selected_path")
-    # -L because a .gguf pulled by huggingface_hub is a SYMLINK into blobs/; the blob is both
-    # the real size and, once hf_reclaim_after_delete runs, what is really reclaimed.
-    local file_size=$(/usr/bin/stat -f%z -L "$selected_path" 2>/dev/null || echo 0)
+    # A split model goes as a whole: a part left behind is a file nothing lists or loads, which
+    # the user would have no way to find. The picker only lists a split model whose parts are
+    # all there, but a part can be removed by hand meanwhile, so the ones present are what goes.
+    local _part
+    model_files=""
+    model_files_set=""
+    model_file_count=0
+    while IFS= read -r _part; do
+        [ -n "$_part" ] || continue
+        [ -f "$_part" ] || continue
+        model_files="${model_files}${_part}
+"
+        model_files_set="${model_files_set}[${_part}]"
+        model_file_count=$((model_file_count + 1))
+    done <<< "$(gguf_part_paths "$selected_path")"
+    # -L (inside gguf_model_bytes) because a .gguf pulled by huggingface_hub is a SYMLINK into
+    # blobs/; the blob is both the real size and, once hf_reclaim_after_delete runs, what is
+    # really reclaimed.
+    local file_size=$(gguf_model_bytes "$selected_path")
     local size_fmt=$(format_bytes "$file_size")
     local folder_name=$(/usr/bin/basename "$parent_dir")
+
+    # What the alerts name: the file, or the list of parts.
+    local files_text="  ${filename} (${size_fmt})"
+    local what="model file"
+    if [ "$model_file_count" -gt 1 ]; then
+        what="model's ${model_file_count} files"
+        files_text="$(printf '%s' "$model_files" | /usr/bin/sed 's#.*/#  #')
+  (${size_fmt} in all)"
+    fi
 
     local visible_count visible_sole_match
     read -r visible_count visible_sole_match <<< "$(count_visible_items "$parent_dir")"
 
     local delete_mode
-    if [ "$visible_count" -eq 1 ] && [ "$visible_sole_match" = "yes" ]; then
-        # Parent folder holds only this .gguf - offer to delete the whole folder
+    if [ "$visible_sole_match" = "yes" ]; then
+        # Parent folder holds only this model - offer to delete the whole folder
         delete_mode="folder"
         "$alert" \
             --level stop \
             --title "Delete Model Folder?" \
             --ok "Delete Folder" \
             --cancel "Cancel" \
-            "\"${folder_name}\" contains only this model file:
+            "\"${folder_name}\" contains only this ${what}:
 
-  ${filename} (${size_fmt})
+${files_text}
 
 The folder and its contents will be permanently deleted. This cannot be undone."
+    elif [ "$model_file_count" -gt 1 ]; then
+        # Parent has other visible content - only offer to delete the model's files
+        delete_mode="file"
+        "$alert" \
+            --level stop \
+            --title "Delete Model Files?" \
+            --ok "Delete Files" \
+            --cancel "Cancel" \
+            "Permanently delete this ${what}?
+
+${files_text}
+
+This cannot be undone.
+
+The parent folder \"${folder_name}\" contains other files and will not be removed. "
     else
         # Parent has other visible content - only offer to delete the file
         delete_mode="file"
@@ -356,11 +408,11 @@ The parent folder \"${folder_name}\" contains other files and will not be remove
     local rm_result
     if [ "$delete_mode" = "folder" ]; then
         # Re-verify immediately before rm -rf: contents must still be exactly the
-        # one .gguf file and nothing else visible. Guards against a race where
+        # model's files and nothing else visible. Guards against a race where
         # another process wrote files into the folder between the dialog and now.
         local recheck_count recheck_sole_match
         read -r recheck_count recheck_sole_match <<< "$(count_visible_items "$parent_dir")"
-        if [ "$recheck_count" -ne 1 ] || [ "$recheck_sole_match" != "yes" ]; then
+        if [ "$recheck_sole_match" != "yes" ]; then
             "$alert" \
                 --level caution \
                 --title "Folder Contents Changed" \
@@ -380,9 +432,17 @@ Please try again."
         /bin/rm -rf "$parent_dir"
         rm_result=$?
     else
-        echo "Deleting file: $selected_path"
-        /bin/rm -f "$selected_path"
-        rm_result=$?
+        # Every file of the model, not stopping at a failure: a part that cannot be removed
+        # should not keep the others on disk. The first failure is what gets reported.
+        rm_result=0
+        local _status
+        while IFS= read -r _part; do
+            [ -n "$_part" ] || continue
+            echo "Deleting file: $_part"
+            /bin/rm -f "$_part"
+            _status=$?
+            [ "$_status" -ne 0 ] && [ "$rm_result" -eq 0 ] && rm_result="$_status"
+        done <<< "$model_files"
     fi
 
     if [ "$rm_result" -ne 0 ]; then

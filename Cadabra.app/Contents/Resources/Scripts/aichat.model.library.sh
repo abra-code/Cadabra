@@ -80,8 +80,10 @@ model_engine() {
 	# sentinel is not on it. Reached in that order it would fall through to "" (unknown)
 	# and be reported to the user as a corrupt model.
 	[ "$1" = "$FOUNDATION_MODEL_ID" ] && { echo "foundation"; return 0; }
+	# A split GGUF is a model only as its first part, and only with every other part beside it
+	# (see "Split GGUF models" in aichat.library.sh).
 	case "$1" in
-		*.gguf) [ -f "$1" ] && { echo "gguf"; return 0; } ;;
+		*.gguf) gguf_is_whole_model "$1" && { echo "gguf"; return 0; } ;;
 	esac
 	if [ -d "$1" ] && [ -f "$1/config.json" ]; then
 		# config.json alone is not enough - HF snapshot dirs of GGUF repos carry one too - and
@@ -100,11 +102,23 @@ model_engine() {
 # shapes that are loadable, so the user can see which one they picked.
 model_alert_not_loadable() {
     local alert_message
-    alert_message="This is not a model Cadabra can load:
+    # A part of a split GGUF is a .gguf file, so the general sentence below would read as
+    # nonsense for it. Say what is actually wrong: the wrong part, or parts missing.
+    local split_problem
+    split_problem="$(gguf_split_problem "$1")"
+    if [ -n "$split_problem" ]; then
+        alert_message="This is not a model Cadabra can load:
+
+$1
+
+$split_problem"
+    else
+        alert_message="This is not a model Cadabra can load:
 
 $1
 
 Expected either a .gguf file, or a folder containing config.json and .safetensors shards."
+    fi
     echo "$alert_message"
     "$alert" --level "stop" --title "$APPLET_NAME" --ok "OK" "$alert_message"
 }
@@ -482,13 +496,14 @@ foundation_open_settings() {
 }
 
 # model_bytes <path> [engine] -> on-disk size in bytes (0 if unknown).
-# GGUF is one file; MLX is the SUM of its shards. find (not a top-level glob) so a repo that
-# nests its shards is still measured - a 30GB model reported as 0 would silently defeat the
-# RAM-pressure warning, which is the one guard standing between the user and a swap storm.
+# GGUF is its file, or all the parts of a split one; MLX is the SUM of its shards. find (not a
+# top-level glob) so a repo that nests its shards is still measured - a 30GB model reported as 0
+# would silently defeat the RAM-pressure warning, which is the one guard standing between the
+# user and a swap storm. Counting only the first part of a split GGUF would defeat it the same way.
 model_bytes() {
 	local _eng="${2:-$(model_engine "$1")}"
 	case "$_eng" in
-		gguf) /usr/bin/stat -f%z -L "$1" 2>/dev/null || echo 0 ;;
+		gguf) gguf_model_bytes "$1" ;;
 		mlx)
 			local _total=0 _st _sz
 			while IFS= read -r _st; do
@@ -647,9 +662,21 @@ model_any_installed() {
 		# NEXT write, so a root holding exactly one .gguf - the common case - is walked to the
 		# end anyway. A single model inside a large ~/.cache/huggingface/hub is precisely the
 		# shape that turns "stops at the first hit" into a full recursive walk on every launch.
+		#
+		# Split GGUFs are left out of that fast test: a part is a model only when it is the
+		# first one and the others are all there (gguf_is_whole_model), and a download in
+		# progress commits its parts one at a time. They get their own walk below, which only
+		# runs when the fast test found no single-file model.
 		local _gguf
-		_gguf=$(/usr/bin/find -L "$_root" -name "*.gguf" -type f -print -quit 2>/dev/null)
+		_gguf=$(/usr/bin/find -L "$_root" -name "*.gguf" ! -name "*$GGUF_SPLIT_SUFFIX_GLOB" \
+			-type f -print -quit 2>/dev/null)
 		[ -n "$_gguf" ] && return 0
+		while IFS= read -r _gguf; do
+			[ -n "$_gguf" ] || continue
+			gguf_is_whole_model "$_gguf" && return 0
+		done <<EOF
+$(/usr/bin/find -L "$_root" -name "*-00001-of-[0-9][0-9][0-9][0-9][0-9].gguf" -type f 2>/dev/null)
+EOF
 
 		# MLX: config.json marks a CANDIDATE directory and model_engine decides whether it is
 		# really one - a GGUF snapshot dir carries a config.json too. Same -maxdepth 5 as the

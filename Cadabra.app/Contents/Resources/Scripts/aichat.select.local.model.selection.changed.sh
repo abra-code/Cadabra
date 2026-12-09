@@ -210,9 +210,15 @@ ${warn}Best for short, bounded work - quick questions, summaries, rewriting. For
     fi
 
     br="  "
+    # A split GGUF is listed by its first part; the size above is all of its parts, so say so.
+    size_note=""
+    if [ "$engine" = "gguf" ]; then
+        split_count="$(gguf_split_count "$selected_path")"
+        [ -n "$split_count" ] && size_note=" in ${split_count} files"
+    fi
     info="**Model:**    ${filename}${br}
 **Engine:**   ${engine_label}${br}
-**Size:**     ${size_gb} GB${br}
+**Size:**     ${size_gb} GB${size_note}${br}
 **Tools:**    ${tools_label}${br}
 **Source:**   ${source_label}${br}
 **Modified:** ${modified}${br}

@@ -366,7 +366,7 @@ scan_engine_footprints() {
         mpath="${margs##*--model }"
         case "$mpath" in *.gguf*) mpath="${mpath%%.gguf*}.gguf" ;; *) continue ;; esac
         [ -f "$mpath" ] || continue
-        msize=$(/usr/bin/stat -f%z -L "$mpath" 2>/dev/null)
+        msize=$(gguf_model_bytes "$mpath")   # every part of a split model
         [ -n "$msize" ] || continue
         charge=$(( msize / 1048576 * 115 / 100 + 768 ))
         others_mib=$(( others_mib + charge ))
@@ -374,7 +374,6 @@ scan_engine_footprints() {
             by_path_seen=$(( by_path_seen + 1 )); by_path_mib="$charge"
         fi
     done
-    # NOTE: sharded GGUFs (-00001-of-000NN.gguf) are counted by their first shard only.
     for pid in $(/usr/bin/pgrep -f "[/]mlx-agent" 2>/dev/null); do
         margs=$(/bin/ps -p "$pid" -o args= 2>/dev/null)
         case "$margs" in *"--model "*) ;; *) continue ;; esac
@@ -526,7 +525,7 @@ EOF
     [ -n "$TUNE_BASE_RESERVE_MB" ] && fit_target_mib=$(( TUNE_BASE_RESERVE_MB + others_mib ))
     [ -n "$TUNE_FIT_TARGET_MB" ] && fit_target_mib="$TUNE_FIT_TARGET_MB"
 
-    local model_mib=$(( $(/usr/bin/stat -f%z -L "$model_path" 2>/dev/null || echo 0) / 1048576 ))
+    local model_mib=$(( $(gguf_model_bytes "$model_path") / 1048576 ))
     local budget_mib=$(( cap_mib - fit_target_mib ))
     local args
 
@@ -602,7 +601,7 @@ calculate_context_optimal_size() {
     local cache_type_k="${2:-f16}"
     local cache_type_v="${3:-f16}"
 
-    local file_size=$(/usr/bin/stat -f%z -L "${model_path}")
+    local file_size=$(gguf_model_bytes "${model_path}")
     local file_size_gb=$(echo "scale=2; ${file_size} / (1024 * 1024 * 1024)" | /usr/bin/bc -l)
     local model_memory_gb=$(echo "scale=2; ${file_size_gb} + 0.5" | /usr/bin/bc -l)
 
@@ -1054,7 +1053,7 @@ launch_model_on_port() {
 
     local KV=q8_0
     local model_size mem_args
-    model_size=$(/usr/bin/stat -f%z -L "$model_path" 2>/dev/null)
+    model_size=$(gguf_model_bytes "$model_path")   # every part of a split model
 
     # Lock across scan + spawn so a concurrent window's launch can't scan a world in
     # which our server doesn't exist yet (and vice versa).

@@ -375,6 +375,152 @@ format_bytes() {
     fi
 }
 
+# --------------------------------------------------------------
+# Split GGUF models
+# --------------------------------------------------------------
+# A model too large for one file is published in parts, named the way llama.cpp's gguf-split
+# names them: "<stem>-00001-of-00003.gguf", "<stem>-00002-of-00003.gguf", and so on.
+# llama-server is given the FIRST part and opens the others itself, from the same folder and
+# under exactly those names. So in Cadabra a split model IS its first part: that is the path
+# the picker lists, the loader passes and the history records, and the other parts go with it.
+# They are counted in its size, downloaded with it and deleted with it.
+#
+# A part other than the first is never a model of its own, and neither is a first part whose
+# other parts are not all on disk: llama-server cannot load it. That is the same rule the
+# downloader keeps for a single file, that a model still arriving must not look like a model.
+# inference_sandbox.py matches the same five-digit names when it lets llama-server read them.
+
+GGUF_SPLIT_SUFFIX_GLOB='-[0-9][0-9][0-9][0-9][0-9]-of-[0-9][0-9][0-9][0-9][0-9].gguf'
+
+# gguf_strip_zeros <digits> -> the number without its leading zeros ("00002" -> "2").
+# Not $((...)): the shell reads a leading 0 as octal, and "00008" is not a valid octal number.
+gguf_strip_zeros() {
+    local _digits="$1"
+    while :; do
+        case "$_digits" in
+            0?*) _digits="${_digits#0}" ;;
+            *) break ;;
+        esac
+    done
+    printf '%s\n' "$_digits"
+}
+
+# gguf_split_count <path> -> the number of parts when <path> is named as one part of a split
+# model. Prints nothing and returns 1 for any other name.
+gguf_split_count() {
+    case "${1##*/}" in
+        *$GGUF_SPLIT_SUFFIX_GLOB) ;;
+        *) return 1 ;;
+    esac
+    local _count="${1%.gguf}"
+    _count="$(gguf_strip_zeros "${_count##*-of-}")"
+    [ "$_count" != 0 ] || return 1
+    printf '%s\n' "$_count"
+}
+
+# gguf_split_index <path> -> which part <path> is (1 for the first). Prints nothing and returns
+# 1 when <path> is not named as a part.
+gguf_split_index() {
+    gguf_split_count "$1" > /dev/null || return 1
+    local _index="${1%-of-[0-9][0-9][0-9][0-9][0-9].gguf}"
+    gguf_strip_zeros "${_index##*-}"
+}
+
+# gguf_is_extra_part <path> -> 0 when <path> is a part of a split model other than the first.
+gguf_is_extra_part() {
+    local _index
+    _index="$(gguf_split_index "$1")"
+    [ -n "$_index" ] && [ "$_index" != 1 ]
+}
+
+# gguf_part_paths <path> -> every file of the model <path> belongs to, first part first, one
+# per line; <path> alone for a model in one file. The names are generated rather than searched
+# for, because they are exactly the names llama-server will open.
+gguf_part_paths() {
+    local _count
+    _count="$(gguf_split_count "$1")"
+    if [ -z "$_count" ]; then
+        printf '%s\n' "$1"
+        return 0
+    fi
+    local _stem="${1%$GGUF_SPLIT_SUFFIX_GLOB}"
+    local _total="${1%.gguf}"
+    _total="${_total##*-of-}"
+    local _i
+    _i=1
+    while [ "$_i" -le "$_count" ]; do
+        printf '%s-%05d-of-%s.gguf\n' "$_stem" "$_i" "$_total"
+        _i=$((_i + 1))
+    done
+}
+
+# gguf_first_part <path> -> the file to load for the model <path> belongs to.
+gguf_first_part() {
+    gguf_part_paths "$1" | /usr/bin/head -n 1
+}
+
+# gguf_parts_missing <path> -> the files of <path>'s model that are not on disk, one per line.
+# Nothing when the model is whole.
+gguf_parts_missing() {
+    local _part
+    gguf_part_paths "$1" | while IFS= read -r _part; do
+        [ -f "$_part" ] || printf '%s\n' "$_part"
+    done
+}
+
+# gguf_is_whole_model <path> -> 0 when <path> is a GGUF llama-server can load as given: a file
+# on disk that is either a model in one file, or the first part of a split model whose other
+# parts are all beside it.
+gguf_is_whole_model() {
+    [ -f "$1" ] || return 1
+    # The common case first, and without a subshell: model_engine asks this of every .gguf.
+    case "${1##*/}" in
+        *$GGUF_SPLIT_SUFFIX_GLOB) ;;
+        *) return 0 ;;
+    esac
+    gguf_is_extra_part "$1" && return 1
+    local _missing
+    _missing="$(gguf_parts_missing "$1")"
+    [ -z "$_missing" ]
+}
+
+# gguf_model_bytes <path> -> the size of the whole model in bytes: all parts of a split one.
+# -L because a file pulled by huggingface_hub is a link into the repository's blobs folder. A
+# part that is not on disk counts as 0, so the sum is what is there.
+gguf_model_bytes() {
+    local _total=0
+    local _part _size
+    while IFS= read -r _part; do
+        [ -n "$_part" ] || continue
+        _size=$(/usr/bin/stat -f%z -L "$_part" 2>/dev/null)
+        case "$_size" in ''|*[!0-9]*) _size=0 ;; esac
+        _total=$((_total + _size))
+    done <<EOF
+$(gguf_part_paths "$1")
+EOF
+    printf '%s\n' "$_total"
+}
+
+# gguf_split_problem <path> -> why a part of a split model cannot be loaded as given, as text
+# for an alert: it is not the first part, or parts are missing. Nothing when neither is true.
+gguf_split_problem() {
+    local _count
+    _count="$(gguf_split_count "$1")"
+    [ -n "$_count" ] || return 0
+    local _index="$(gguf_split_index "$1")"
+    local _first="$(gguf_first_part "$1")"
+    if [ "$_index" != 1 ]; then
+        printf 'This file is part %s of a model split into %s files. Open the first part, "%s", which loads the others from the same folder.\n' \
+            "$_index" "$_count" "${_first##*/}"
+        return 0
+    fi
+    local _missing
+    _missing="$(gguf_parts_missing "$1")"
+    [ -n "$_missing" ] || return 0
+    printf 'This model is split into %s files, which must all be in the same folder. Missing:\n%s\n' \
+        "$_count" "$(printf '%s\n' "$_missing" | /usr/bin/sed 's#.*/#  #')"
+}
+
 # ──────────────────────────────────────────────────────────────
 # Globals
 # ──────────────────────────────────────────────────────────────

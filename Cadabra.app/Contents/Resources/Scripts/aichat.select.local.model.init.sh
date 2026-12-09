@@ -197,10 +197,15 @@ add_foundation_row
 while IFS= read -r root; do
 	[ -d "$root" ] || continue
 
-	# GGUF: the file IS the model.
+	# GGUF: the file IS the model - or, for a split model, its first part is (see "Split GGUF
+	# models" in aichat.library.sh). A part's name alone does not make it a model, so model_engine
+	# decides those: it drops every part but the first, and a first part with others missing.
 	while IFS= read -r gguf_path; do
 		[ -n "$gguf_path" ] || continue
-		add_row "$gguf_path" gguf
+		case "$gguf_path" in
+			*$GGUF_SPLIT_SUFFIX_GLOB) add_row "$gguf_path" "" ;;
+			*) add_row "$gguf_path" gguf ;;
+		esac
 	done <<< "$(/usr/bin/find -L "$root" -name "*.gguf" -type f 2>/dev/null | /usr/bin/sort)"
 
 	# MLX: the model is the directory holding config.json, and model_engine decides whether it

@@ -48,8 +48,9 @@ fi
 # stale and we drop them instead of repopulating the detail pane for a no-longer-shown repo.
 detail_epoch="$(hf_detail_epoch_bump)"
 
-tmp_json="/tmp/aichatv2_hf_model_$$.json"
-http_code="$(/usr/bin/curl -fsSL \
+tmp_json="${TMPDIR:-/tmp}/aichatv2_hf_model_$$.json"
+# Through $hf_curl (aichat.library.sh), as the downloader does, so a test can serve the listing.
+http_code="$("$hf_curl" -fsSL \
     "https://huggingface.co/api/models/${repo_id}?blobs=true" \
     -o "$tmp_json" -w '%{http_code}' 2>/dev/null)"
 
@@ -151,7 +152,10 @@ pb_set "$PB_FORMAT" "$fmt"
 if [ "$fmt" = "gguf" ]; then
     "$dialog_tool" "$window_uuid" $QUANT_LABEL_ID "Select Quantization"
     "$dialog_tool" "$window_uuid" $QUANT_INFO_ID "Select quantization for model information"
-    buf2=""
+
+    # Pass 1: every .gguf in the repo with its size, as "<size><TAB><path>" lines.
+    tab="$(printf '\t')"
+    gguf_list=""
     j=0
     while [ "$j" -lt "$sib_count" ]; do
         fname="$("$plister" get value "$tmp_json" "/siblings/$j/rfilename" 2>/dev/null)"
@@ -160,29 +164,62 @@ if [ "$fmt" = "gguf" ]; then
                 # Skip multimodal projector files (mmproj-*.gguf): vision-encoder bridges that
                 # cannot load as standalone models.
                 case "${fname##*/}" in mmproj-*) j=$((j + 1)); continue ;; esac
-                # Split GGUFs: keep the first part (-00001-of-N), skip the rest.
-                if echo "$fname" | /usr/bin/grep -qE -- '-[0-9]+-of-[0-9]+\.gguf$'; then
-                    if ! echo "$fname" | /usr/bin/grep -qE -- '-00001-of-[0-9]+\.gguf$'; then
-                        j=$((j + 1))
-                        continue
-                    fi
-                    total_parts="$(echo "$fname" | /usr/bin/grep -oE -- '-of-([0-9]+)\.gguf$' | /usr/bin/grep -oE '[0-9]+')"
-                    display_name="${fname} (${total_parts} parts)"
-                else
-                    display_name="$fname"
-                fi
                 fsize="$("$plister" get value "$tmp_json" "/siblings/$j/size" 2>/dev/null)"
-                if [ -n "$fsize" ] && [ "$fsize" -gt 0 ] 2>/dev/null; then
-                    size_disp="$(printf "%.1f GB" "$(echo "scale=4; $fsize/1073741824" | /usr/bin/bc -l 2>/dev/null)")"
-                else
-                    size_disp="? GB"
-                fi
-                buf2="${buf2}${display_name}	${size_disp}	${fname}
+                case "$fsize" in ''|*[!0-9]*) fsize=0 ;; esac
+                gguf_list="${gguf_list}${fsize}${tab}${fname}
 "
                 ;;
         esac
         j=$((j + 1))
     done
+
+    # listed_size <path> -> the size pass 1 recorded for <path>; nothing when the repo lacks it.
+    listed_size() {
+        local _size _name
+        while IFS="$tab" read -r _size _name; do
+            [ "$_name" = "$1" ] && { printf '%s\n' "$_size"; return 0; }
+        done <<< "$gguf_list"
+        return 1
+    }
+
+    # Pass 2: one row per model. A split model (see "Split GGUF models" in aichat.library.sh) is
+    # one row: its first part's path in column 3, which is what download.sh fetches the others
+    # beside, and the size of all its parts, which is what the user is about to download and
+    # load. The other parts get no row; they are not models of their own.
+    buf2=""
+    while IFS="$tab" read -r fsize fname; do
+        [ -n "$fname" ] || continue
+        display_name="$fname"
+        case "$fname" in
+            *$GGUF_SPLIT_SUFFIX_GLOB)
+                gguf_is_extra_part "$fname" && continue
+                total_parts="$(gguf_split_count "$fname")"
+                fsize=0
+                missing_parts=0
+                while IFS= read -r part; do
+                    [ -n "$part" ] || continue
+                    part_size="$(listed_size "$part")"
+                    if [ -n "$part_size" ]; then
+                        fsize=$((fsize + part_size))
+                    else
+                        missing_parts=$((missing_parts + 1))
+                    fi
+                done <<< "$(gguf_part_paths "$fname")"
+                display_name="${fname%$GGUF_SPLIT_SUFFIX_GLOB} (${total_parts} parts)"
+                # A repo that lacks a part cannot be downloaded whole; say so in the row rather
+                # than let the download fail on the missing file.
+                [ "$missing_parts" -gt 0 ] && \
+                    display_name="${fname%$GGUF_SPLIT_SUFFIX_GLOB} (${total_parts} parts, ${missing_parts} missing from the repository)"
+                ;;
+        esac
+        if [ "$fsize" -gt 0 ] 2>/dev/null; then
+            size_disp="$(printf "%.1f GB" "$(echo "scale=4; $fsize/1073741824" | /usr/bin/bc -l 2>/dev/null)")"
+        else
+            size_disp="? GB"
+        fi
+        buf2="${buf2}${display_name}	${size_disp}	${fname}
+"
+    done <<< "$gguf_list"
     if [ -n "$buf2" ]; then
         printf "%s" "$buf2" | "$dialog_tool" "$window_uuid" $QUANT_TABLE_ID omc_table_set_rows_from_stdin
         echo "Populated quant table"
