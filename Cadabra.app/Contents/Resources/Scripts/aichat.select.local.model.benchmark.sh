@@ -79,9 +79,21 @@ if [ "$engine" = "gguf" ]; then
     echo "benchmarking gguf with policy: $mem_args"
     # CPU-fallback numbers must not masquerade as this Mac's GPU speed for the model.
     case "$mem_args" in *"--fit off"*) note="GPU busy - measured on CPU fallback" ;; esac
+    # The same MTP speculative decoding a chat launch turns on (gguf_mtp_args), so the numbers
+    # are the speed the model actually runs at in a chat. Noted on the record, so a result
+    # with MTP can be told from one measured before it was turned on.
+    mtp_args="$(gguf_mtp_args "$selected_path")"
+    if [ -n "$mtp_args" ]; then
+        echo "benchmarking gguf with MTP: $mtp_args"
+        if [ -n "$note" ]; then
+            note="$note; MTP speculative decoding"
+        else
+            note="MTP speculative decoding"
+        fi
+    fi
     "$py" "$helper" run --engine gguf --model "$selected_path" \
         --llama-server "$OMC_APP_BUNDLE_PATH/Contents/Support/Llama.cpp/llama-server" \
-        --server-args "$mem_args" --db "$db" --label "$label" \
+        --server-args "$mem_args $mtp_args" --db "$db" --label "$label" \
         --note "$note" >"$out_file" 2>"$err_file" &
 else
     "$py" "$helper" run --engine mlx --model "$selected_path" \
