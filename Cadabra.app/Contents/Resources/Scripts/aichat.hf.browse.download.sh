@@ -68,6 +68,22 @@ hf_cache="$HOME/.cache/huggingface/hub/models--${author}--${name}/snapshots/main
 
 # ── Shared helpers ────────────────────────────────────────────────────────────
 
+# Bytes free for a download on the volume holding $HOME, as Finder counts them: including what
+# macOS frees on demand (local Time Machine snapshots, caches), which it does as the download
+# writes. df counts only blocks empty right now, which refused a 28 GB download on a Mac where
+# Finder showed 205 GB free. df stays as the fallback for when that figure cannot be read.
+volume_available_bytes() {
+    local _reader="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/volume_available_bytes.js"
+    local _bytes="$(/usr/bin/osascript -l JavaScript "$_reader" "$HOME" 2>/dev/null)"
+    case "$_bytes" in ''|*[!0-9]*|0) _bytes="" ;; esac
+    if [ -z "$_bytes" ]; then
+        local _kb="$(/bin/df -Pk "$HOME" | /usr/bin/awk 'NR==2{print $4}')"
+        case "$_kb" in ''|*[!0-9]*) _kb=0 ;; esac
+        _bytes=$((_kb * 1024))
+    fi
+    printf '%s\n' "$_bytes"
+}
+
 reset_ui() {
     "$dialog_tool" "$window_uuid" $PROGRESS_ID omc_hide
     "$dialog_tool" "$window_uuid" $PROGRESS_LABEL_ID omc_hide
@@ -450,8 +466,7 @@ EOF
     # model that already has one part must not be charged for it again.
     local safety_headroom=$((DISK_HEADROOM_GB * 1024 * 1024 * 1024))
     if [ "$missing_bytes" -gt 0 ]; then
-        local avail_kb="$(df -Pk "$HOME" | /usr/bin/awk 'NR==2{print $4}')"
-        local avail_bytes=$((avail_kb * 1024))
+        local avail_bytes="$(volume_available_bytes)"
         local needed=$((missing_bytes + safety_headroom))
         if [ "$avail_bytes" -lt "$needed" ] 2>/dev/null; then
             reset_ui
@@ -678,8 +693,7 @@ download_mlx() {
     # decided above, the whole-tree figure could refuse a model with nothing left to fetch at all.
     local safety_headroom=$((DISK_HEADROOM_GB * 1024 * 1024 * 1024))
     if [ "$missing_bytes" -gt 0 ]; then
-        local avail_kb="$(df -Pk "$HOME" | /usr/bin/awk 'NR==2{print $4}')"
-        local avail_bytes=$((avail_kb * 1024))
+        local avail_bytes="$(volume_available_bytes)"
         local needed=$((missing_bytes + safety_headroom))
         if [ "$avail_bytes" -lt "$needed" ] 2>/dev/null; then
             reset_ui
