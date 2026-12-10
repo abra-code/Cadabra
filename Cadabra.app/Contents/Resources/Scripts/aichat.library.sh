@@ -534,6 +534,33 @@ EOF
     printf '%s\n' "$(( _total - _lazy ))"
 }
 
+# gguf_mtp_args <path> -> the llama-server options that turn on speculative decoding with the
+# model's own multi-token prediction (MTP) head, or nothing when it has none (gguf_has_mtp.py
+# says how that is told, and why asking for MTP on a model without it is fatal). Draft depth 2,
+# not llama.cpp's default 3: Unsloth's Qwen4-35B-A3B figures put acceptance at about 68% for 2
+# drafted tokens and about 50% for 3, where rejected drafts cost more than they save.
+gguf_mtp_args() {
+    local _py="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
+    local _reader="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/gguf_has_mtp.py"
+    if [ ! -x "$_py" ] || [ ! -f "$_reader" ]; then
+        return 0
+    fi
+    local _parts="$(gguf_part_paths "$1")"
+    local _part
+    set --
+    while IFS= read -r _part; do
+        [ -n "$_part" ] && set -- "$@" "$_part"
+    done <<EOF
+$_parts
+EOF
+    [ $# -gt 0 ] || return 0
+    # -B: no bytecode written into the signed bundle. -I: nothing from the environment.
+    local _has="$("$_py" -I -B "$_reader" "$@" 2>/dev/null)"
+    if [ "$_has" = "1" ]; then
+        printf '%s\n' "--spec-type draft-mtp --spec-draft-n-max 2"
+    fi
+}
+
 # gguf_split_problem <path> -> why a part of a split model cannot be loaded as given, as text
 # for an alert: it is not the first part, or parts are missing. Nothing when neither is true.
 gguf_split_problem() {

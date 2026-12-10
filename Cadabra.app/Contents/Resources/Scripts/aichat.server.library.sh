@@ -1108,6 +1108,9 @@ launch_model_on_port() {
     local KV=q8_0
     local model_size mem_args
     model_size=$(gguf_memory_bytes "$model_path")   # all parts, less what is read on demand
+    # Empty unless the model carries its own MTP head; flags only, so it goes in unquoted.
+    local mtp_args="$(gguf_mtp_args "$model_path")"
+    [ -n "$mtp_args" ] && srvlog "LAUNCH mtp model=$LAUNCHED_MODEL_LABEL args=[$mtp_args]"
 
     # Lock across scan + spawn so a concurrent window's launch can't scan a world in
     # which our server doesn't exist yet (and vice versa).
@@ -1165,6 +1168,7 @@ To load it without one, turn off \"Run Engine in Sandbox\" in Select Local Model
         --sleep-idle-seconds 600 \
         --model "$model_path" \
         --jinja \
+        $mtp_args \
         $mem_args > "$server_log" 2>&1 &
     local server_pid=$!
     if [ -z "$server_pid" ] || ! { sleep 1; /bin/ps -p "$server_pid" >/dev/null 2>&1; }; then
