@@ -1174,6 +1174,8 @@ launch_model_on_port() {
 
     local KV=q8_0
     local model_size mem_args
+    # One header read for the memory and MTP answers here and in compute_server_memory_args.
+    gguf_info_load "$model_path"
     model_size=$(gguf_memory_bytes "$model_path")   # all parts, less what is read on demand
     # Empty unless the model carries its own MTP head, and for the relaunch without it that a
     # failed MTP launch offers; flags only, so it goes in unquoted.

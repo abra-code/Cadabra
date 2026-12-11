@@ -55,6 +55,8 @@ if [ -n "$selected_path" ]; then
     # model is a directory of shards - stat'ing the selection directly would report an MLX
     # model as a few hundred bytes (the directory entry), not the ~4-30GB it really is.
     engine=$(model_engine "$selected_path")
+    # One header read for the tools, memory and MTP answers below (gguf_info_load).
+    [ "$engine" = "gguf" ] && gguf_info_load "$selected_path"
 
     # ── The on-device model is not a file, so most of this pane does not apply ────
     # No path to reveal, nothing to delete, no bytes to size, no date to stat, and nothing

@@ -501,50 +501,29 @@ EOF
     printf '%s\n' "$_total"
 }
 
-# gguf_memory_bytes <path> -> the bytes of the model that llama.cpp loads, for every decision
-# about memory: its files (gguf_model_bytes) less the lookup table some architectures carry
-# that llama.cpp reads on demand from disk instead (gguf_lazy_bytes.py says which, and why).
-# For Qwen4-35B-A3B UD-IQ2_XS that is 12.0 of 22.8 GiB, which decides whether it fits a 32 GB
-# Mac. The file size is still what the picker shows and what a download or delete counts.
-gguf_memory_bytes() {
-    local _total="$(gguf_model_bytes "$1")"
-    local _py="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
-    local _reader="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/gguf_lazy_bytes.py"
-    if [ ! -x "$_py" ] || [ ! -f "$_reader" ]; then
-        printf '%s\n' "$_total"
+# gguf_info_facts <path> -> what gguf_info.py reads from the model's header, all parts of a split
+# one: key=value lines (tools, lazy_bytes, mtp, arch, context_length; gguf_info.py says what each
+# means and why). Nothing when the reader cannot run, which every helper below takes as the safe
+# answer.
+#
+# One read serves every helper: gguf_info_load keeps the facts of one model in GGUF_INFO_PATH and
+# GGUF_INFO_FACTS, and helpers asked about that path use them. Call it in the handler's own shell,
+# before the helpers: they often run in $(...), whose assignments are lost, but which inherits
+# these. A handler is a short-lived process about one model at a time, so nothing goes stale.
+GGUF_INFO_PATH=""
+GGUF_INFO_FACTS=""
+gguf_info_facts() {
+    if [ -n "$GGUF_INFO_PATH" ] && [ "$GGUF_INFO_PATH" = "$1" ]; then
+        printf '%s\n' "$GGUF_INFO_FACTS"
         return 0
     fi
-    # The table can be in any part of a split model, so every part is read. Paths go one per
-    # line into the positional parameters, which keeps their spaces.
-    local _parts="$(gguf_part_paths "$1")"
-    local _part
-    set --
-    while IFS= read -r _part; do
-        [ -n "$_part" ] && set -- "$@" "$_part"
-    done <<EOF
-$_parts
-EOF
-    [ $# -gt 0 ] || { printf '%s\n' "$_total"; return 0; }
-    # -B: no bytecode written into the signed bundle. -I: nothing from the environment.
-    local _lazy="$("$_py" -I -B "$_reader" "$@" 2>/dev/null)"
-    case "$_lazy" in ''|*[!0-9]*) _lazy=0 ;; esac
-    if [ "$_lazy" -gt "$_total" ]; then
-        _lazy=0
-    fi
-    printf '%s\n' "$(( _total - _lazy ))"
-}
-
-# gguf_mtp_args <path> -> the llama-server options that turn on speculative decoding with the
-# model's own multi-token prediction (MTP) head, or nothing when it has none (gguf_has_mtp.py
-# says how that is told, and why asking for MTP on a model without it is fatal). Draft depth 2,
-# not llama.cpp's default 3: Unsloth's Qwen4-35B-A3B figures put acceptance at about 68% for 2
-# drafted tokens and about 50% for 3, where rejected drafts cost more than they save.
-gguf_mtp_args() {
     local _py="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
-    local _reader="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/gguf_has_mtp.py"
+    local _reader="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/gguf_info.py"
     if [ ! -x "$_py" ] || [ ! -f "$_reader" ]; then
         return 0
     fi
+    # Every part is read: the lookup table and the MTP tensors can be in any of them. Paths go
+    # one per line into the positional parameters, which keeps their spaces.
     local _parts="$(gguf_part_paths "$1")"
     local _part
     set --
@@ -555,7 +534,43 @@ $_parts
 EOF
     [ $# -gt 0 ] || return 0
     # -B: no bytecode written into the signed bundle. -I: nothing from the environment.
-    local _has="$("$_py" -I -B "$_reader" "$@" 2>/dev/null)"
+    "$_py" -I -B "$_reader" facts "$@" 2>/dev/null
+}
+
+# gguf_info_load <path> -> nothing; keeps the facts of <path> for the helpers (see above).
+gguf_info_load() {
+    GGUF_INFO_FACTS="$(gguf_info_facts "$1")"
+    GGUF_INFO_PATH="$1"
+}
+
+# gguf_info_fact <path> <key> -> one fact's value, or nothing.
+gguf_info_fact() {
+    gguf_info_facts "$1" | /usr/bin/sed -n "s/^$2=//p"
+}
+
+# gguf_memory_bytes <path> -> the bytes of the model that llama.cpp loads, for every decision
+# about memory: its files (gguf_model_bytes) less the lookup table some architectures carry
+# that llama.cpp reads on demand from disk instead (lazy_bytes in gguf_info.py says which, and
+# why). For Qwen4-35B-A3B UD-IQ2_XS that is 12.0 of 22.8 GiB, which decides whether it fits a
+# 32 GB Mac. The file size is still what the picker shows and what a download or delete counts.
+gguf_memory_bytes() {
+    local _total="$(gguf_model_bytes "$1")"
+    local _lazy="$(gguf_info_fact "$1" lazy_bytes)"
+    case "$_lazy" in ''|*[!0-9]*) _lazy=0 ;; esac
+    if [ "$_lazy" -gt "$_total" ]; then
+        _lazy=0
+    fi
+    printf '%s\n' "$(( _total - _lazy ))"
+}
+
+# gguf_mtp_args <path> -> the llama-server options that turn on speculative decoding with the
+# model's own multi-token prediction (MTP) head, or nothing when it has none (mtp in
+# gguf_info.py says how that is told, and why asking for MTP on a model without it is fatal).
+# Draft depth 2, not llama.cpp's default 3: Unsloth's Qwen4-35B-A3B figures put acceptance at
+# about 68% for 2 drafted tokens and about 50% for 3, where rejected drafts cost more than they
+# save.
+gguf_mtp_args() {
+    local _has="$(gguf_info_fact "$1" mtp)"
     if [ "$_has" = "1" ]; then
         printf '%s\n' "--spec-type draft-mtp --spec-draft-n-max 2"
     fi

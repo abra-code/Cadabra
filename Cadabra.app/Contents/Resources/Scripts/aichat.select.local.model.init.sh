@@ -105,6 +105,8 @@ emit_model_row() {
 		mlx)  icon="$ICON_MLX" ;;
 		*)    icon="" ;;
 	esac
+	# One header read for the tools and size answers below (gguf_info_load).
+	[ "$engine" = "gguf" ] && gguf_info_load "$path"
 	if model_supports_tools "$path" "$engine"; then
 		tools="$ICON_TOOLS"
 	else

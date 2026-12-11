@@ -229,10 +229,8 @@ model_supports_tools() {
 			# definition is spent from the same small window the conversation lives in.
 			return 0 ;;
 		gguf)
-			local _py="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
-			local _chk="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/gguf_check_tools.py"
-			[ -x "$_py" ] && [ -f "$_chk" ] || return 1
-			[ "$("$_py" "$_chk" "$1" 2>/dev/null)" = "true" ] ;;
+			local _tools="$(gguf_info_fact "$1" tools)"
+			[ "$_tools" = "true" ] ;;
 		mlx)
 			# Extract the TEMPLATE, then ask the same question the gguf branch asks of it
 			# ("tool_call" in tmpl), so the two engines cannot answer differently.

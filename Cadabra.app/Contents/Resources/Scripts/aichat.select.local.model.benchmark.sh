@@ -54,6 +54,8 @@ pb_set "$running_key" "${selected_path}|$(/bin/date +%s)"
 trap 'pb_set "$running_key" ""; launch_lock_release' EXIT
 
 engine=$(model_engine "$selected_path")
+# One header read for the MTP and memory answers below (gguf_info_load).
+[ "$engine" = "gguf" ] && gguf_info_load "$selected_path"
 label=$(model_display_label "$selected_path")
 db="$HOME/Library/Application Support/Cadabra/benchmarks.json"
 py="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"

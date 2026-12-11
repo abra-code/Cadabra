@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Write a GGUF file whose header names tensors at given data offsets, for size tests.
+"""Write a GGUF file whose header names tensors at given data offsets, for model-facts tests.
 
-Usage: make_gguf.py <out> <data_bytes> <name>:<offset> [<name>:<offset> ...]
+Usage: make_gguf.py <out> <data_bytes> <spec> [<spec> ...]
 
-The file is a valid GGUF header (one metadata key, general.alignment = 32, and the tensors
+A spec is either a tensor, <name>:<offset>, or a metadata key, @<key>=<type>:<value>, where
+<type> is u32, i32, f32, bool (true/false), str, or strs (a string array, values split on ",").
+
+The file is a valid GGUF header (general.alignment = 32, then the keys given, then the tensors
 as one-dimensional F32) followed by <data_bytes> of tensor data. The data is a hole: the file
 is truncated to its full length, so APFS stores a 5 GiB fixture in a few blocks. Nothing
-reads the data; gguf_lazy_bytes.py sizes each tensor from the gaps between offsets.
+reads the data; gguf_info.py sizes each tensor from the gaps between offsets.
 """
 
 import struct
@@ -20,14 +23,41 @@ def gguf_str(s):
     return struct.pack("<Q", len(b)) + b
 
 
+def gguf_value(kind, text):
+    """The GGUF type id and encoded value of one @key=<type>:<value> spec."""
+    if kind == "u32":
+        return 4, struct.pack("<I", int(text))
+    if kind == "i32":
+        return 5, struct.pack("<i", int(text))
+    if kind == "f32":
+        return 6, struct.pack("<f", float(text))
+    if kind == "bool":
+        return 7, struct.pack("<?", text == "true")
+    if kind == "str":
+        return 8, gguf_str(text)
+    if kind == "strs":
+        items = text.split(",")
+        body = struct.pack("<I", 8) + struct.pack("<Q", len(items))
+        return 9, body + b"".join(gguf_str(i) for i in items)
+    raise ValueError("unknown metadata type " + kind)
+
+
 def main(out, data_bytes, specs):
     tensors = []
+    kvs = [("general.alignment", 4, struct.pack("<I", ALIGN))]
     for spec in specs:
-        name, offset = spec.rsplit(":", 1)
-        tensors.append((name, int(offset)))
+        if spec.startswith("@"):
+            key, typed = spec[1:].split("=", 1)
+            kind, text = typed.split(":", 1)
+            type_id, value = gguf_value(kind, text)
+            kvs.append((key, type_id, value))
+        else:
+            name, offset = spec.rsplit(":", 1)
+            tensors.append((name, int(offset)))
     head = b"GGUF" + struct.pack("<I", 3)
-    head += struct.pack("<Q", len(tensors)) + struct.pack("<Q", 1)
-    head += gguf_str("general.alignment") + struct.pack("<I", 4) + struct.pack("<I", ALIGN)
+    head += struct.pack("<Q", len(tensors)) + struct.pack("<Q", len(kvs))
+    for key, type_id, value in kvs:
+        head += gguf_str(key) + struct.pack("<I", type_id) + value
     for name, offset in tensors:
         head += gguf_str(name) + struct.pack("<I", 1) + struct.pack("<Q", 1)
         head += struct.pack("<I", 0) + struct.pack("<Q", offset)
