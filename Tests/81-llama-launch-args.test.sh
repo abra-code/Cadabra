@@ -71,4 +71,31 @@ alerts_reset
 srv report_server_launch_failure > /dev/null
 check "and without a log it is the plain alert" "1" "$(alerts_mention 'failed to launch')"
 
+section "a launch with MTP that fails offers to load the model without it"
+printf '%s\n' '0.00.300.100 E llama_model_load: error loading model: MTP block missing nextn.eh_proj' > "$LOGS/mtp.log"
+MTP_ARGS='--spec-type draft-mtp --spec-draft-n-max 2'
+alerts_reset; alert_answers_reset; alert_answer 0
+check "Load Without MTP asks for the launch again" "0" \
+    "$(srv launch_ended_retry_without_mtp false 4242 8150 w "$LOGS/mtp.log" "$MTP_ARGS" > /dev/null; echo $?)"
+check "the offer quotes llama-server" "1" "$(alerts_mention 'MTP block missing nextn.eh_proj')"
+check "and asks about MTP" "1" "$(alerts_mention 'Load it without MTP')"
+alerts_reset; alert_answers_reset; alert_answer 1
+check "Cancel ends the launch" "11" \
+    "$(srv launch_ended_retry_without_mtp false 4242 8150 w "$LOGS/mtp.log" "$MTP_ARGS" > /dev/null; echo $?)"
+check "with that one alert only" "1" "$(alerts_count)"
+alerts_reset; alert_answers_reset
+check "a launch without MTP is not offered one" "11" \
+    "$(srv launch_ended_retry_without_mtp false 4242 8150 w "$LOGS/arch.log" "" > /dev/null; echo $?)"
+check "it gets the plain alert" "1" "$(alerts_mention 'unknown model architecture: qwen9')"
+check "which does not mention MTP" "0" "$(alerts_mention 'without MTP')"
+# A refusal by the engine's sandbox is the cause to report, not MTP.
+printf '%s\n' 'Sandbox: llama-server(4242) deny(1) file-read-data /x' > "$LOGS/denials.log"
+alerts_reset; alert_answers_reset
+check "nor one the sandbox stopped" "11" \
+    "$(srv eval "llama_denials_file='$LOGS/denials.log'; launch_ended_retry_without_mtp true 4242 8150 w '$LOGS/mtp.log' '$MTP_ARGS'" > /dev/null; echo $?)"
+check "it gets the sandbox alert" "1" "$(alerts_mention 'blocked by its sandbox')"
+check "which does not mention MTP" "0" "$(alerts_mention 'without MTP')"
+check "the relaunch skips MTP, for that launch only" "true|" \
+    "$(srv eval 'launch_model_on_port() { printf "%s" "$LAUNCH_SKIP_MTP"; }; launch_model_on_port_without_mtp m w 8150; printf "|%s" "$LAUNCH_SKIP_MTP"')"
+
 omctest_end

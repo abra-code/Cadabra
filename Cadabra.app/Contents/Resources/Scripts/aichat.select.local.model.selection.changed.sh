@@ -212,6 +212,8 @@ ${warn}Best for short, bounded work - quick questions, summaries, rewriting. For
     br="  "
     # A split GGUF is listed by its first part; the size above is all of its parts, so say so.
     size_note=""
+    # Flags only when the model carries its own MTP head (gguf_mtp_args); drives the MTP row below.
+    mtp_args=""
     if [ "$engine" = "gguf" ]; then
         split_count="$(gguf_split_count "$selected_path")"
         [ -n "$split_count" ] && size_note=" in ${split_count} files"
@@ -225,12 +227,18 @@ ${warn}Best for short, bounded work - quick questions, summaries, rewriting. For
                 "$(echo "scale=4; $memory_bytes / (1024*1024*1024)" | /usr/bin/bc -l 2>/dev/null)")
             size_note="${size_note}, about ${memory_gb} GB in memory"
         fi
+        mtp_args="$(gguf_mtp_args "$selected_path")"
+    fi
+    mtp_row=""
+    if [ -n "$mtp_args" ]; then
+        mtp_row="**MTP:**      Yes, chats use multi-token prediction to generate faster${br}
+"
     fi
     info="**Model:**    ${filename}${br}
 **Engine:**   ${engine_label}${br}
 **Size:**     ${size_gb} GB${size_note}${br}
 **Tools:**    ${tools_label}${br}
-**Source:**   ${source_label}${br}
+${mtp_row}**Source:**   ${source_label}${br}
 **Modified:** ${modified}${br}
 **Path:**     ${selected_path}${br}"
 
@@ -262,9 +270,9 @@ ${glossary}"
             lookup --db "$bench_db" --label "$filename" --model "$selected_path" 2>/dev/null)
     fi
     if [ -n "$bench_text" ]; then
-        "$dialog_tool" "$window_uuid" $BENCH_TEXT_ID markdown "$bench_text"
+        bench_pane_show "$dialog_tool" "$window_uuid" "$bench_text"
     else
-        "$dialog_tool" "$window_uuid" $BENCH_TEXT_ID "No benchmark recorded for this model on this Mac. Run one to measure prefill and generation speed."
+        bench_pane_show "$dialog_tool" "$window_uuid" "No benchmark recorded for this model on this Mac. Run one to measure prefill and generation speed."
     fi
     # Leave the button alone while a run is in flight (the handler re-enables it). The
     # stamp is "path|epoch"; treat an old one as dead (SIGKILL'd handler) - same TTL as

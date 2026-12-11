@@ -365,6 +365,36 @@ omc_run aichat.select.local.model.selection.changed
 check "a malformed stamp is treated as dead" "enabled" "$(bench_btn_state)"
 cad_pb_set "aichatv2_bench_running_$OMC_ACTIONUI_WINDOW_UUID" ""
 
+section "the benchmark pane is made tall enough for every result"
+# The layout cannot size a scroll view to its text, so bench_pane_show sizes it from the line
+# count. Two results (with and without MTP) are six lines, more than the 84 pt the pane starts at.
+p="$MODELS/bench-me.gguf"
+/usr/bin/head -c 512 /dev/zero > "$p"
+label=$(cad_call_lib aichat.model.library.sh model_display_label "$p")
+hw=$(/usr/sbin/sysctl -n hw.model)
+mem=$(/usr/sbin/sysctl -n hw.memsize)
+ram=$((mem / 1073741824))
+bench_record() { # <date> <mtp>
+    printf '{"label": "%s", "engine": "gguf", "model_path": "%s", "machine": {"model": "%s", "chip": "Test Chip", "ram_gb": %s}, "prompt_tokens": 2048, "gen_tokens": 128, "runs": 2, "date": "%s", "mtp": "%s", "prefill_tps": 300, "gen_tps": 30, "ttft_s": 6}' \
+        "$label" "$p" "$hw" "$ram" "$1" "$2"
+}
+/bin/mkdir -p "$HOME/Library/Application Support/Cadabra"
+printf '{"version": 1, "records": [%s, %s]}\n' "$(bench_record 2026-12-10T10:00:00 on)" \
+    "$(bench_record 2026-12-10T11:00:00 off)" > "$HOME/Library/Application Support/Cadabra/benchmarks.json"
+ui_reset
+omc_table_cell "$LM_TABLE_ID" 5 "$p"
+omc_run aichat.select.local.model.selection.changed
+check "both results are shown" "1|1" \
+    "$(cad_has "$(ui_value "$LM_BENCH_TEXT_ID")" "MTP on")|$(cad_has "$(ui_value "$LM_BENCH_TEXT_ID")" "MTP off")"
+check "in a pane tall enough for six lines and a spare" "1" \
+    "$(cad_has "$(ui_prop 53 frame)" '"maxHeight":116')"
+ui_reset
+omc_table_cell "$LM_TABLE_ID" 5 "$MODELS/mlx-plain"
+omc_run aichat.select.local.model.selection.changed
+check "a model with no results gets the pane back at its starting height" "1" \
+    "$(cad_has "$(ui_prop 53 frame)" '"maxHeight":84')"
+/bin/rm -f "$HOME/Library/Application Support/Cadabra/benchmarks.json" "$p"
+
 section "the on-device row offers nothing to reveal, delete or measure"
 ui_reset
 omc_table_cell "$LM_TABLE_ID" 5 "$FOUNDATION"

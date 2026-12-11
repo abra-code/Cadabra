@@ -28,6 +28,14 @@ import urllib.request
 HEALTH_TIMEOUT_S = 600
 COMPLETION_TIMEOUT_S = 1800
 
+# Generation is measured on ordinary prose, not on the filler that measures prefill: a model
+# continuing "The quick brown fox..." repeats it, and MTP (multi-token prediction) then has every
+# drafted token accepted, which overstated its speed-up about twofold (Qwen4-35B-A3B: 100% of
+# drafts accepted and 45 tok/s on the filler, 71% and 36 tok/s on this prompt, 29 tok/s without
+# MTP on both). Without MTP the speed does not depend on the text.
+GEN_PROMPT = ("Explain in a few paragraphs how a refrigerator keeps food cold, "
+              "for a curious ten-year-old.")
+
 
 def file_tail(path, lines=3):
     try:
@@ -128,28 +136,37 @@ def bench_gguf(args):
             raise RuntimeError("filler prompt too short")
         prompt_ids = toks[:args.prompt_tokens]
 
-        def one_run(ids, n_predict):
+        def one_run(prompt, n_predict):
+            # ignore_eos: a model that ends its answer early would be timed on fewer tokens.
             r = http_json(f"{base}/completion", {
-                "prompt": ids, "n_predict": n_predict,
+                "prompt": prompt, "n_predict": n_predict, "ignore_eos": True,
                 "temperature": 0, "cache_prompt": False, "stream": False,
             })
             if "error" in r:
                 raise RuntimeError(f"completion error: {r['error']}")
-            t = r["timings"]
-            return t["prompt_per_second"], t["predicted_per_second"], t["prompt_ms"] / 1000.0
+            return r["timings"]
 
         one_run(prompt_ids[:32], 8)  # cheap warm-up: page weights in, warm the GPU
         prefills, gens, ttfts = [], [], []
+        drafted = accepted = 0
         for _ in range(args.runs):
-            pf, gp, ttft = one_run(prompt_ids, args.gen_tokens)
-            prefills.append(pf)
-            gens.append(gp)
-            ttfts.append(ttft)
-        return {
+            t = one_run(prompt_ids, 1)
+            prefills.append(t["prompt_per_second"])
+            ttfts.append(t["prompt_ms"] / 1000.0)
+            t = one_run(GEN_PROMPT, args.gen_tokens)
+            gens.append(t["predicted_per_second"])
+            # Present only when the server drafts (MTP); how often the drafts were right is
+            # what decides the speed-up, so it is shown with the result.
+            drafted += t.get("draft_n", 0)
+            accepted += t.get("draft_n_accepted", 0)
+        result = {
             "prefill_tps": round(statistics.median(prefills), 1),
             "gen_tps": round(statistics.median(gens), 1),
             "ttft_s": round(statistics.median(ttfts), 2),
         }
+        if drafted:
+            result["draft_acceptance"] = round(accepted / drafted, 2)
+        return result
     finally:
         proc.terminate()
         try:
@@ -191,6 +208,24 @@ def same_machine(a, b):
     return a.get("model") == b.get("model") and a.get("ram_gb") == b.get("ram_gb")
 
 
+def mtp_mode(r):
+    # "on", "off" (a model with MTP measured without it) or "none". Records from before the
+    # field existed were measured with MTP exactly when their note said so.
+    if r.get("mtp"):
+        return r["mtp"]
+    return "on" if "MTP" in r.get("note", "") else "none"
+
+
+def record_note(r):
+    parts = [r["note"]] if r.get("note") else []
+    if r.get("mtp") == "on":
+        acc = r.get("draft_acceptance")
+        parts.append(f"MTP on, {acc:.0%} of drafted tokens accepted" if acc is not None else "MTP on")
+    elif r.get("mtp") == "off":
+        parts.append("MTP off")
+    return "; ".join(parts)
+
+
 def format_records(db, label, model_path, this_machine):
     # label + path: two files with the same basename (LM Studio vs HF cache copies) must
     # not share a history. Records from other machines have foreign paths, so the path
@@ -203,8 +238,13 @@ def format_records(db, label, model_path, this_machine):
         return ""
     br = "  "
     lines = []
-    for r in mine[-1:] + others[-1:]:
-        note = f" · {r['note']}" if r.get("note") else ""
+    # This machine's latest with MTP and latest without, newest first, so the two can be compared.
+    with_mtp = [r for r in mine if mtp_mode(r) == "on"]
+    without = [r for r in mine if mtp_mode(r) != "on"]
+    mine_shown = sorted(with_mtp[-1:] + without[-1:], key=lambda r: r["date"], reverse=True)
+    for r in mine_shown + others[-1:]:
+        note = record_note(r)
+        note = f" · {note}" if note else ""
         lines.append(f"**{machine_label(r['machine'])}** ({r['engine'].upper()}){note}" + br)
         lines.append(f"Prefill: {r['prefill_tps']:g} tok/s · Generate: {r['gen_tps']:g} tok/s · First token: {r['ttft_s']:g} s" + br)
         lines.append(f"{r['prompt_tokens']}-token prompt, {r['gen_tokens']} generated, median of {r['runs']} · {r['date'][:10]}" + br)
@@ -225,6 +265,8 @@ def main():
     ap.add_argument("--gen-tokens", type=int, default=128)
     ap.add_argument("--runs", type=int, default=2)
     ap.add_argument("--note", default="", help="annotation stored with the record, e.g. 'GPU busy - CPU fallback'")
+    ap.add_argument("--mtp", choices=["none", "on", "off"], default="none",
+                    help="whether a model with an MTP head was measured with it (on) or without (off)")
     args = ap.parse_args()
 
     this_machine = machine_info()
@@ -245,6 +287,8 @@ def main():
     }
     if args.note:
         record["note"] = args.note
+    if args.mtp != "none":
+        record["mtp"] = args.mtp
     record.update(result)
     # Load only now: the bench ran for minutes, and another window may have persisted its
     # own record meanwhile - a read-modify-write spanning the bench would discard it.

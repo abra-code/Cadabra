@@ -903,3 +903,18 @@ activate_if_model_running() {
     done <<< "$host_pids"
     return 1
 }
+
+# bench_pane_show <dialog_tool> <window_uuid> <markdown>
+# Shows benchmark results in the Select Local Model Benchmark pane (Text 50), with its scroll view
+# (53) made tall enough for all of them. The layout cannot size the scroll view to its text, so it
+# is sized here from the line count: 16 pt per line of body text plus a spare line for one that
+# wraps. It is still flexible down to 84 pt, so a window too short for all of it scrolls instead.
+bench_pane_show() {
+    local _lines
+    _lines=$(printf '%s\n' "$3" | /usr/bin/wc -l | /usr/bin/tr -d ' ')
+    case "$_lines" in ''|*[!0-9]*) _lines=5 ;; esac
+    local _height=$(( (_lines + 1) * 16 + 4 ))
+    [ "$_height" -lt 84 ] && _height=84
+    "$1" "$2" 53 omc_set_property frame "{\"maxWidth\":\"infinity\",\"minHeight\":84,\"maxHeight\":$_height}"
+    "$1" "$2" 50 markdown "$3"
+}

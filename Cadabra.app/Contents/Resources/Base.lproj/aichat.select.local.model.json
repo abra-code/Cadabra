@@ -170,6 +170,7 @@
         "children": [
           {
             "type": "ScrollView",
+            "id": 53,
             "properties": {
               "frame": {
                 "maxWidth": "infinity",

@@ -1037,6 +1037,73 @@ If this model should work, turn off \"Run Engine in Sandbox\" in Select Local Mo
     "$alert" --level "stop" --title "$APPLET_NAME" --ok "OK" "$_message"
 }
 
+# offer_launch_without_mtp <sandboxed> <server_pid> <server_log>  ->  0 when the user chose to load
+# the model again without MTP (multi-token prediction), 1 when they canceled, 2 when it was not
+# offered because the engine's sandbox refused the server something (report_server_ended then
+# says so; MTP is not the cause). For a launch with MTP that ended before answering: a model whose
+# head this llama.cpp build cannot run, or an MTP context that did not fit in memory. The chat
+# window has no MTP switch, so this is the one place to turn it off, for this launch only.
+offer_launch_without_mtp() {
+    if [ "$1" = "true" ]; then
+        local _refused="$(llama_denials_summary "$2")"
+        [ -n "$_refused" ] && return 2
+    fi
+    local _message="llama-server failed to load the model with multi-token prediction (MTP), which this model includes to generate text faster."
+    local _details="$(llama_log_errors "$3")"
+    if [ -n "$_details" ]; then
+        _message="${_message}
+
+llama-server said:
+${_details}"
+    fi
+    _message="${_message}
+
+Load it without MTP? It answers the same, only more slowly."
+    # The system logs only about half of what the sandbox refuses, so with it on, no refusal in
+    # the log does not rule it out: said here, before the relaunch that would fail the same way.
+    if [ "$1" = "true" ]; then
+        _message="${_message} If that fails too, the engine's sandbox may be the cause."
+    fi
+    "$alert" --level caution --title "$APPLET_NAME" --ok "Load Without MTP" --cancel "Cancel" "$_message"
+    local _answer=$?
+    if [ "$_answer" -ne 0 ]; then
+        return 1
+    fi
+    return 0
+}
+
+# launch_ended_retry_without_mtp <sandboxed> <server_pid> <port> <win> <server_log> <mtp_args>
+# For a server that ended before answering: 0 when the caller should launch again without MTP;
+# otherwise the user has been told (the MTP offer canceled, or report_server_ended) and it
+# returns 11.
+launch_ended_retry_without_mtp() {
+    if [ -n "$6" ]; then
+        offer_launch_without_mtp "$1" "$2" "$5"
+        local _offer=$?
+        if [ "$_offer" -eq 0 ]; then
+            srvlog "LAUNCH retry without mtp server=$2 port=$3 win=$4"
+            return 0
+        fi
+        if [ "$_offer" -eq 1 ]; then
+            srvlog "LAUNCH mtp failed, retry declined server=$2 port=$3 win=$4"
+            return 11
+        fi
+    fi
+    report_server_ended "$1" "$2" "$3" "$4" "$5"
+    return 11
+}
+
+# launch_model_on_port_without_mtp <launch_model_on_port arguments>  ->  that launch with the
+# model's MTP head left unused (LAUNCH_SKIP_MTP).
+LAUNCH_SKIP_MTP=""
+launch_model_on_port_without_mtp() {
+    LAUNCH_SKIP_MTP="true"
+    launch_model_on_port "$@"
+    local _status=$?
+    LAUNCH_SKIP_MTP=""
+    return "$_status"
+}
+
 # launch_model_on_port <model_path> <win_uuid> <port> [retiring_model_path] [retiring_window]
 # Free ONLY <port> (never a sibling window's server), launch llama-server for model_path on
 # it, wait for health, and register it. Sets LAUNCHED_MODEL_LABEL. 0 = ready.
@@ -1108,8 +1175,12 @@ launch_model_on_port() {
     local KV=q8_0
     local model_size mem_args
     model_size=$(gguf_memory_bytes "$model_path")   # all parts, less what is read on demand
-    # Empty unless the model carries its own MTP head; flags only, so it goes in unquoted.
-    local mtp_args="$(gguf_mtp_args "$model_path")"
+    # Empty unless the model carries its own MTP head, and for the relaunch without it that a
+    # failed MTP launch offers; flags only, so it goes in unquoted.
+    local mtp_args=""
+    if [ "$LAUNCH_SKIP_MTP" != "true" ]; then
+        mtp_args="$(gguf_mtp_args "$model_path")"
+    fi
     [ -n "$mtp_args" ] && srvlog "LAUNCH mtp model=$LAUNCHED_MODEL_LABEL args=[$mtp_args]"
 
     # Lock across scan + spawn so a concurrent window's launch can't scan a world in
@@ -1174,7 +1245,12 @@ To load it without one, turn off \"Run Engine in Sandbox\" in Select Local Model
     if [ -z "$server_pid" ] || ! { sleep 1; /bin/ps -p "$server_pid" >/dev/null 2>&1; }; then
         launch_lock_release
         llama_denials_stop
-        report_server_ended "$sandboxed" "$server_pid" "$port" "$win" "$server_log"
+        launch_ended_retry_without_mtp "$sandboxed" "$server_pid" "$port" "$win" "$server_log" "$mtp_args"
+        local ended_status=$?
+        if [ "$ended_status" -eq 0 ]; then
+            launch_model_on_port_without_mtp "$model_path" "$win" "$port" "$retiring" "$retiring_win"
+            return $?
+        fi
         return 11
     fi
     launch_lock_release
@@ -1192,8 +1268,13 @@ To load it without one, turn off \"Run Engine in Sandbox\" in Select Local Model
     llama_denials_stop
     if [ "$r" = 12 ]; then
         # It started and then ended while loading the model (a file it could not read, a model
-        # it does not support).
-        report_server_ended "$sandboxed" "$server_pid" "$port" "$win" "$server_log"
+        # it does not support, an MTP head it cannot run).
+        launch_ended_retry_without_mtp "$sandboxed" "$server_pid" "$port" "$win" "$server_log" "$mtp_args"
+        local ended_status=$?
+        if [ "$ended_status" -eq 0 ]; then
+            launch_model_on_port_without_mtp "$model_path" "$win" "$port" "$retiring" "$retiring_win"
+            return $?
+        fi
         r=11
     fi
     if [ "$r" = 0 ]; then

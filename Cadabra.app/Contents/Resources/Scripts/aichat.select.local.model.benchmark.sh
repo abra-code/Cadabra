@@ -60,63 +60,117 @@ py="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
 helper="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/aichat.bench.py"
 
 "$dialog_tool" "$window_uuid" $BENCH_BTN_ID omc_disable
-"$dialog_tool" "$window_uuid" $BENCH_TEXT_ID "Benchmarking ${label}… This can take several minutes for large models; the app stays usable meanwhile."
 
-# ── Launch under the same lock real chat launches hold ────────────────────────
-# The sibling scan must not race a concurrent chat-window launch (both would see a world
-# without the other's server and overcommit the GPU). The helper prints "launching:" to
-# stderr immediately before spawning its engine process, so hold the lock from the policy
-# scan until shortly after that line appears, then let the helper run to completion.
+# A model with its own MTP head (gguf_mtp_args) is measured twice: with MTP, the speed a chat
+# gets, then without, so the pane can compare the two. The flags only change at launch, so each
+# pass starts its own server. Each record says which (--mtp), and the pane shows the latest of
+# each. Read before the lock, as a chat launch does: it is a file read, not a scan.
+mtp_args=""
+if [ "$engine" = "gguf" ]; then
+    mtp_args="$(gguf_mtp_args "$selected_path")"
+fi
+
 err_file=$(/usr/bin/mktemp)
 out_file=$(/usr/bin/mktemp)
 
-launch_lock_acquire
+# ── One pass, launched under the same lock real chat launches hold ────────────
+# bench_pass <mtp_mode> <mtp_args>: mtp_mode is none, on or off. Sets pass_rc, pass_out and
+# pass_err (the last two lines of the helper's errors, on one line).
+# The sibling scan must not race a concurrent chat-window launch (both would see a world
+# without the other's server and overcommit the GPU). The helper prints "launching:" to
+# stderr immediately before spawning its engine process, so hold the lock from the policy
+# scan until shortly after that line appears, then let the helper run to completion. The
+# lock is taken again for each pass: the first pass's server is gone by then, and a chat
+# window may have launched one meanwhile.
+bench_pass() {
+    pass_mode="$1"
+    pass_mtp_args="$2"
+    : >"$out_file"
+    : >"$err_file"
+    launch_lock_acquire
 
-mem_args=""
-note=""
-if [ "$engine" = "gguf" ]; then
-    mem_args=$(compute_server_memory_args "$selected_path")
-    echo "benchmarking gguf with policy: $mem_args"
-    # CPU-fallback numbers must not masquerade as this Mac's GPU speed for the model.
-    case "$mem_args" in *"--fit off"*) note="GPU busy - measured on CPU fallback" ;; esac
-    # The same MTP speculative decoding a chat launch turns on (gguf_mtp_args), so the numbers
-    # are the speed the model actually runs at in a chat. Noted on the record, so a result
-    # with MTP can be told from one measured before it was turned on.
-    mtp_args="$(gguf_mtp_args "$selected_path")"
-    if [ -n "$mtp_args" ]; then
-        echo "benchmarking gguf with MTP: $mtp_args"
-        if [ -n "$note" ]; then
-            note="$note; MTP speculative decoding"
-        else
-            note="MTP speculative decoding"
-        fi
+    if [ "$engine" = "gguf" ]; then
+        mem_args=$(compute_server_memory_args "$selected_path")
+        echo "benchmarking gguf with policy: $mem_args, MTP: $pass_mode $pass_mtp_args"
+        note=""
+        # CPU-fallback numbers must not masquerade as this Mac's GPU speed for the model.
+        case "$mem_args" in *"--fit off"*) note="GPU busy - measured on CPU fallback" ;; esac
+        "$py" "$helper" run --engine gguf --model "$selected_path" \
+            --llama-server "$OMC_APP_BUNDLE_PATH/Contents/Support/Llama.cpp/llama-server" \
+            --server-args "$mem_args $pass_mtp_args" --mtp "$pass_mode" --db "$db" --label "$label" \
+            --note "$note" >"$out_file" 2>"$err_file" &
+    else
+        "$py" "$helper" run --engine mlx --model "$selected_path" \
+            --mlx-agent "$OMC_APP_BUNDLE_PATH/Contents/Support/MLX/mlx-agent" \
+            --db "$db" --label "$label" >"$out_file" 2>"$err_file" &
     fi
-    "$py" "$helper" run --engine gguf --model "$selected_path" \
-        --llama-server "$OMC_APP_BUNDLE_PATH/Contents/Support/Llama.cpp/llama-server" \
-        --server-args "$mem_args $mtp_args" --db "$db" --label "$label" \
-        --note "$note" >"$out_file" 2>"$err_file" &
+    helper_pid=$!
+
+    # Release the lock once the engine process exists (helper logs "launching:" just before
+    # spawning it) or the helper died early; cap the hold at 30 s so a wedged helper can
+    # never block real launches.
+    held=0
+    while [ "$held" -lt 30 ]; do
+        /usr/bin/grep -q "^launching:" "$err_file" 2>/dev/null && { sleep 1; break; }
+        kill -0 "$helper_pid" 2>/dev/null || break
+        sleep 1; held=$((held + 1))
+    done
+    launch_lock_release
+
+    wait "$helper_pid"
+    pass_rc=$?
+    pass_out=$(/bin/cat "$out_file")
+    /bin/cat "$err_file" >&2
+    pass_err=$(/usr/bin/tail -2 "$err_file" 2>/dev/null | /usr/bin/tr '\n' ' ')
+}
+
+wait_note="This can take several minutes for large models; the app stays usable meanwhile."
+if [ -n "$mtp_args" ]; then
+    "$dialog_tool" "$window_uuid" $BENCH_TEXT_ID "Benchmarking ${label} with MTP (1 of 2)... ${wait_note}"
+    bench_pass on "$mtp_args"
+    on_rc=$pass_rc; on_out=$pass_out; on_err=$pass_err
+    # The user may have selected another model during the first pass; its pane is not ours.
+    current=$(pb_get "aichatv2_selected_model_${window_uuid}")
+    if [ "$current" = "$selected_path" ]; then
+        "$dialog_tool" "$window_uuid" $BENCH_TEXT_ID "Benchmarking ${label} without MTP (2 of 2)... ${wait_note}"
+    fi
+    bench_pass off ""
+    off_rc=$pass_rc; off_out=$pass_out; off_err=$pass_err
+    # The second pass prints the pane with both records; if it failed, the first pass's does.
+    # A failed pass is named above the results, so an older record shown below it is not
+    # mistaken for this run's.
+    on_failed=""
+    off_failed=""
+    { [ "$on_rc" = 0 ] && [ -n "$on_out" ]; } || on_failed="With MTP the benchmark failed. ${on_err}"
+    { [ "$off_rc" = 0 ] && [ -n "$off_out" ]; } || off_failed="Without MTP the benchmark failed. ${off_err}"
+    rc=0
+    if [ -z "$off_failed" ]; then
+        out=$off_out
+    elif [ -z "$on_failed" ]; then
+        out=$on_out
+    else
+        rc=1
+        out=""
+    fi
+    nl='
+'
+    err_text=""
+    for failed_line in "$off_failed" "$on_failed"; do
+        [ -n "$failed_line" ] || continue
+        if [ "$rc" = 0 ]; then
+            # Markdown needs two trailing spaces for a line break.
+            out="${failed_line}  ${nl}${nl}${out}"
+        else
+            err_text="${failed_line}${err_text:+$nl$err_text}"
+        fi
+    done
 else
-    "$py" "$helper" run --engine mlx --model "$selected_path" \
-        --mlx-agent "$OMC_APP_BUNDLE_PATH/Contents/Support/MLX/mlx-agent" \
-        --db "$db" --label "$label" >"$out_file" 2>"$err_file" &
+    "$dialog_tool" "$window_uuid" $BENCH_TEXT_ID "Benchmarking ${label}... ${wait_note}"
+    bench_pass none ""
+    rc=$pass_rc
+    out=$pass_out
+    err_text="Benchmark failed. ${pass_err}"
 fi
-helper_pid=$!
-
-# Release the lock once the engine process exists (helper logs "launching:" just before
-# spawning it) or the helper died early; cap the hold at 30 s so a wedged helper can
-# never block real launches.
-held=0
-while [ "$held" -lt 30 ]; do
-    /usr/bin/grep -q "^launching:" "$err_file" 2>/dev/null && { sleep 1; break; }
-    kill -0 "$helper_pid" 2>/dev/null || break
-    sleep 1; held=$((held + 1))
-done
-launch_lock_release
-
-wait "$helper_pid"
-rc=$?
-out=$(/bin/cat "$out_file")
-/bin/cat "$err_file" >&2
 
 # Repaint and re-enable against the CURRENT selection: the run took minutes and the user
 # may have moved on (selection.changed leaves the button alone while we're running).
@@ -128,10 +182,9 @@ if [ -n "$current" ] && [ "$(model_engine "$current")" != "foundation" ]; then
 fi
 if [ "$current" = "$selected_path" ]; then
     if [ "$rc" = 0 ] && [ -n "$out" ]; then
-        "$dialog_tool" "$window_uuid" $BENCH_TEXT_ID markdown "$out"
+        bench_pane_show "$dialog_tool" "$window_uuid" "$out"
     else
-        err_tail=$(/usr/bin/tail -2 "$err_file" 2>/dev/null | /usr/bin/tr '\n' ' ')
-        "$dialog_tool" "$window_uuid" $BENCH_TEXT_ID "Benchmark failed. ${err_tail}"
+        "$dialog_tool" "$window_uuid" $BENCH_TEXT_ID "$err_text"
     fi
 else
     echo "selection moved on; result stored, pane left alone"
