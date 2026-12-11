@@ -7,7 +7,10 @@ echo "OMC_APP_PROCESS_ID: ${OMC_APP_PROCESS_ID}"
 srvlog "TERMINATE enter app=${OMC_APP_PROCESS_ID} app_pids=[$(srvlog_apppids)] hosts=[$(srvlog_hosts)] v2_servers=[$(srvlog_servers)]"
 
 echo "Cancel any in-progress Hugging Face downloads"
-if [ -n "$OMC_FRONT_PROCESS_ID" ]; then
+# Ours: descended from this app (OMC_APP_PROCESS_ID). It was OMC_FRONT_PROCESS_ID, the frontmost
+# app, so a quit while another app was in front (from the Dock, or by logging out) matched no curl
+# and left the downloads running.
+if [ -n "$OMC_APP_PROCESS_ID" ]; then
     # Walk a process's parent chain; return 0 if ancestor_pid is found.
     is_our_descendant() {
         local pid="$1"
@@ -15,7 +18,7 @@ if [ -n "$OMC_FRONT_PROCESS_ID" ]; then
             local ppid
             ppid=$(/bin/ps -p "$pid" -o ppid= 2>/dev/null | /usr/bin/tr -d ' ')
             [ -z "$ppid" ] && return 1
-            [ "$ppid" = "$OMC_FRONT_PROCESS_ID" ] && return 0
+            [ "$ppid" = "$OMC_APP_PROCESS_ID" ] && return 0
             pid="$ppid"
         done
         return 1
@@ -36,8 +39,8 @@ if [ -n "$OMC_FRONT_PROCESS_ID" ]; then
     done <<< "$curl_pids"
 fi
 
-echo "Stop every llama-server this bundle owns (reliable at terminate: matches the server's own"
-echo "binary + pinned port, independent of OMC_FRONT_PROCESS_ID / app-exe pgrep, both unreliable here)"
+echo "Stop every llama-server this bundle owns (matched by the server's own binary path, so it also"
+echo "stops a server whose registration was lost)"
 stop_all_bundle_servers
 
 echo "Prune registry: our own servers, plus any registered server whose host app is gone"
@@ -48,8 +51,8 @@ prune_server_registry "$OMC_APP_PROCESS_ID"
 # the app the agent is gone within seconds while llama-server survives). TERM any that is
 # still alive anyway - a wedged agent would hold this session's MCP servers (replay, the
 # bundled python server, time-mcp) open, and those DO orphan. Identified by its own executable path
-# under $OMC_APP_BUNDLE_PATH, the only reliable signal at terminate (OMC_FRONT_PROCESS_ID and
-# app-exe pgrep are not - see the orphan-server postmortem). The reap below cannot cover this
+# under $OMC_APP_BUNDLE_PATH (a pgrep for the app executable is already empty at terminate - see
+# the orphan-server postmortem). The reap below cannot cover this
 # case: at terminate the agent is still parented to the app, and the reap only touches PPID 1.
 agent_bin="$OMC_APP_BUNDLE_PATH/Contents/Support/MLX/mlx-agent"
 for ap in $(/usr/bin/pgrep -f "$agent_bin" 2>/dev/null); do

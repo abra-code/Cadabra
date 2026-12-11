@@ -6,7 +6,7 @@ source "$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/aichat.server.library.sh
 aichat_window_only
 
 echo "[$(/usr/bin/basename "$0")]"
-echo "OMC_FRONT_PROCESS_ID: $OMC_FRONT_PROCESS_ID"
+echo "OMC_APP_PROCESS_ID: $OMC_APP_PROCESS_ID"
 echo "OMC_ACTIONUI_WINDOW_UUID: $OMC_ACTIONUI_WINDOW_UUID"
 
 # If this window's Model button armed an in-place switch that was never consumed, drop it:
@@ -19,7 +19,7 @@ load_target_disarm_for "$OMC_ACTIONUI_WINDOW_UUID"
 # And say so, for the launch that disarming cannot reach: one parked in the MCP servers dialog
 # is held in that dialog's own scope and will be delivered from there regardless.
 chat_window_open_clear "$OMC_ACTIONUI_WINDOW_UUID"
-srvlog "WINDOW-CANCEL enter front=${OMC_FRONT_PROCESS_ID} win=$OMC_ACTIONUI_WINDOW_UUID app_pids=[$(srvlog_apppids)] hosts=[$(srvlog_hosts)] v2_servers=[$(srvlog_servers)]"
+srvlog "WINDOW-CANCEL enter app=${OMC_APP_PROCESS_ID} win=$OMC_ACTIONUI_WINDOW_UUID app_pids=[$(srvlog_apppids)] hosts=[$(srvlog_hosts)] v2_servers=[$(srvlog_servers)]"
 
 # This window's own llama-server, and only it: the registry records which window each server was
 # launched for, and every other window's server stays running under its own entry. The loop that

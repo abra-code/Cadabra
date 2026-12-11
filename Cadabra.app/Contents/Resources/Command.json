@@ -386,17 +386,11 @@
     },
     {
       "COMMAND_ID" : "aichat.chat.cancel",
-      "ENVIRONMENT_VARIABLES" : {
-        "OMC_FRONT_PROCESS_ID" : ""
-      },
       "EXECUTION_MODE" : "exe_script_file",
       "NAME" : "Cadabra"
     },
     {
       "COMMAND_ID" : "aichat.chat.init",
-      "ENVIRONMENT_VARIABLES" : {
-        "OMC_FRONT_PROCESS_ID" : ""
-      },
       "EXECUTION_MODE" : "exe_script_file",
       "NAME" : "Cadabra"
     },
@@ -949,17 +943,11 @@
     },
     {
       "COMMAND_ID" : "aichat.chat.load.model",
-      "ENVIRONMENT_VARIABLES" : {
-        "OMC_FRONT_PROCESS_ID" : ""
-      },
       "EXECUTION_MODE" : "exe_script_file",
       "NAME" : "Cadabra"
     },
     {
       "COMMAND_ID" : "aichat.chat.switch.model",
-      "ENVIRONMENT_VARIABLES" : {
-        "OMC_FRONT_PROCESS_ID" : ""
-      },
       "EXECUTION_MODE" : "exe_script_file",
       "NAME" : "Cadabra"
     },
@@ -975,9 +963,6 @@
     },
     {
       "COMMAND_ID" : "app.will.terminate",
-      "ENVIRONMENT_VARIABLES" : {
-        "OMC_FRONT_PROCESS_ID" : ""
-      },
       "EXECUTION_MODE" : "exe_script_file",
       "NAME" : "Cadabra",
       "WAIT_FOR_TASK_COMPLETION" : true

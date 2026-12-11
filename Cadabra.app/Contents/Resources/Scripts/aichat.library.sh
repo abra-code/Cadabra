@@ -186,9 +186,8 @@ load_target_consume() {
 # reused, so a stale mark names a uuid nothing will ever ask about again. For it to do harm the
 # GLOBAL load target would have to name that same dead uuid at the same time - and the one path
 # that can park a launch past a window's death, the MCP servers dialog, dies with the app that
-# crashed. Verifying the mark instead would mean recording the app's pid, and this engine gives
-# a handler no reliable way to learn it: OMC_FRONT_PROCESS_ID is the FRONTMOST app, which on a
-# background quit is somebody else (see the note on stop_all_bundle_servers).
+# crashed. Verifying the mark instead would mean recording the app's pid (OMC_APP_PROCESS_ID,
+# with its start time as the server registry does), which the bound above makes unnecessary.
 chat_window_open_mark()  { pb_set "aichatv2_open_${1}" "1"; }
 chat_window_open_clear() { pb_set "aichatv2_open_${1}" ""; }
 chat_window_is_open()    { [ "$(pb_get "aichatv2_open_${1}")" = "1" ]; }

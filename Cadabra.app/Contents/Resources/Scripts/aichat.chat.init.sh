@@ -81,7 +81,7 @@ chat_window_open_mark "$chat_window_uuid"
 
 echo "OMC_CURRENT_COMMAND_GUID: ${OMC_CURRENT_COMMAND_GUID}"
 echo "chat_window_uuid: ${chat_window_uuid}"
-echo "OMC_FRONT_PROCESS_ID: ${OMC_FRONT_PROCESS_ID}"
+echo "OMC_APP_PROCESS_ID: ${OMC_APP_PROCESS_ID}"
 echo "AICHAT_MODEL_PATH: $AICHAT_MODEL_PATH"
 
 # use_tools is this session's agentic decision. It rides in the agent's argv (--mcp-config

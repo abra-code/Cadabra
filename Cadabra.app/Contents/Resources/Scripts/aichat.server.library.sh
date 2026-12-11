@@ -760,20 +760,20 @@ register_started_server() {
 # found by its own executable path under the OMC-provided $OMC_APP_BUNDLE_PATH. The app is
 # unconditionally going away, so every model server it launched must stop.
 #
-# Why this signal: at terminate OMC_FRONT_PROCESS_ID is the *frontmost* app (GetFrontAppPID =
-# NSWorkspace.frontmostApplication - on a non-frontmost quit that is NOT us), a pgrep for the app
-# executable is already empty (the app has begun exiting), and there is no OMC env for the app's
-# own pid. The one thing still true is that the llama-server is alive (that is the whole bug), so
-# matching on its binary path under our bundle finds it every time. Deliberately NOT keyed on the
-# port: the app will grow to run several models on different ports at once, and every one of them
-# is ours to stop here.
+# Why this signal: it was written when the registry host was OMC_FRONT_PROCESS_ID, the *frontmost*
+# app (on a non-frontmost quit that is NOT us), and a pgrep for the app executable is already
+# empty at terminate (the app has begun exiting). The one thing still true is that the
+# llama-server is alive, so matching on its binary path under our bundle finds it every time,
+# including a server whose registration was lost. Deliberately NOT keyed on the port: the app
+# runs several models on different ports at once, and every one of them is ours to stop here.
 #
 # Accepted limitation: a SECOND concurrently-running OS instance of this same bundle would have
-# its servers reaped too (same bundle path, no per-instance signal available at terminate). Note
-# this is a SECOND OS-level copy of the app, NOT the several-models-in-one-app case this handler
-# is built for: those all belong to this one instance and are all ours to stop. If two OS copies
-# are ever supported, ownership will need a per-instance token wired in at launch, not
-# reconstructed here.
+# its servers reaped too (same bundle path). Note this is a SECOND OS-level copy of the app, NOT
+# the several-models-in-one-app case this handler is built for: those all belong to this one
+# instance and are all ours to stop. The per-instance token such a copy needs now exists - servers
+# are registered under OMC_APP_PROCESS_ID, this app's own pid, and prune_server_registry stops
+# exactly those - so if two OS copies are ever supported, this sweep can be narrowed to servers
+# no live host has registered.
 #
 # The exe-path re-check against the live argv (not the pgrep snapshot) is the pid-identity guard:
 # a recycled pid, or a process that only mentions the path as a later argument, is never signalled.
