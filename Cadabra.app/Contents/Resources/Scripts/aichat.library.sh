@@ -733,10 +733,13 @@ inference_sandbox_set() {
 # kernel is free to hand to an unrelated process in the meantime, and `kill -0` then reports
 # that stranger as the original. Pairing the number with its start time closes it: two processes
 # can share a pid, but not also the instant they began. Normalized because `ps` pads the field,
-# so the same instant has two spellings and a naive string compare disagrees with itself.
+# so the same instant has two spellings and a naive string compare disagrees with itself. Pinned
+# to the C locale and UTC because `ps` prints the instant in the caller's locale and time zone:
+# a stamp recorded before the Mac changed time zone, or by a process with another LANG, would
+# otherwise never match the same process again.
 process_start_stamp() { # <pid>
     [ -n "$1" ] || return 0
-    /bin/ps -p "$1" -o lstart= 2>/dev/null | /usr/bin/tr -s ' ' | /usr/bin/sed 's/^ *//; s/ *$//'
+    LC_ALL=C TZ=UTC0 /bin/ps -p "$1" -o lstart= 2>/dev/null | /usr/bin/tr -s ' ' | /usr/bin/sed 's/^ *//; s/ *$//'
 }
 
 # THE WINDOW TITLE IS THE APP'S NAME, AND NOTHING ELSE WRITES IT. There used to be a

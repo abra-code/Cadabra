@@ -23,15 +23,15 @@ source "$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/aichat.agentvm.library.s
 # `touch /tmp/aichatv2_srvdbg` to enable; APPENDS to /tmp/aichatv2_srvdbg.log across ALL
 # sessions (launch, model switch, window close, app quit) so an orphaned-server bug that only
 # shows after several sessions is captured. `rm /tmp/aichatv2_srvdbg` to stop. The key signal:
-# the OMC_FRONT_PROCESS_ID recorded as the registry host at LAUNCH vs. its value (and the real
-# app pid) at TERMINATE - if they diverge, the teardown cannot recognise its own servers.
+# the OMC_APP_PROCESS_ID recorded as the registry host at LAUNCH vs. its value (and the real
+# app pid) at TERMINATE - if they diverge, the teardown cannot recognize its own servers.
 srvlog() {
     [ -f /tmp/aichatv2_srvdbg ] || return 0
     printf '%s [script=%s] %s\n' "$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ')" "$$" "$*" \
         >> /tmp/aichatv2_srvdbg.log 2>/dev/null
 }
 # Live pids of THIS bundle's app executable - the real app-instance pid(s), to compare against
-# the OMC_FRONT_PROCESS_ID stored as the registry host.
+# the OMC_APP_PROCESS_ID stored as the registry host.
 srvlog_apppids() { /usr/bin/pgrep -f "${OMC_APP_BUNDLE_PATH}/Contents/MacOS/" 2>/dev/null | /usr/bin/tr '\n' ',' ; }
 # Registered host pids, and this bundle's live llama-server pids (comma-joined).
 srvlog_hosts()   { [ -f "$prefs" ] && "$plister" get keys "$prefs" "/server-hosts" 2>/dev/null | /usr/bin/tr '\n' ',' ; }
@@ -202,6 +202,57 @@ _bundle_other_agentvm() {
     fi
 }
 
+# server_host_alive <host_pid> <server_pid> - 0 while the app that registered <server_pid> under
+# <host_pid> (see register_started_server) is still running.
+#
+# `kill -0` alone answers a different question. It also succeeds for a ZOMBIE - a crashed host its
+# parent has not collected yet (seen with a Cadabra started under a debugger: its llama-server
+# outlived it by hours, shielded from every sweep, holding the port and the model's memory) - and
+# for an unrelated process that was handed the recorded pid after the host was gone (see
+# process_start_stamp). So a zombie counts as gone, and when the registration recorded the host's
+# start time the pid must still carry it. An entry written before host_start existed can only be
+# held to the zombie check.
+#
+# The host is OMC_APP_PROCESS_ID at launch: this app itself, whichever app was frontmost. With the
+# start time recorded, a match names that very process, so no check of its executable is needed.
+server_host_alive() { # <host_pid> <server_pid>
+    local _sha_stat="$(/bin/ps -p "$1" -o stat= 2>/dev/null | /usr/bin/tr -d ' ')"
+    [ -n "$_sha_stat" ] || return 1
+    # Z: a zombie. E anywhere in the state: macOS `ps` marks a process that is still trying to exit
+    # (UE, ?E) - on its way out, and app.will.terminate already stops its servers if it gets there.
+    case "$_sha_stat" in
+        Z*|*E*) return 1 ;;
+    esac
+    local _sha_recorded="$("$plister" get string "$prefs" "/server-info/$2/host_start" 2>/dev/null)"
+    [ -n "$_sha_recorded" ] || return 0
+    [ "$_sha_recorded" = "$(process_start_stamp "$1")" ]
+}
+
+# bundle_server_running <pid> - 0 when <pid> is running this bundle's llama-server. The identity
+# check before signalling a pid read back from the registry, which may name a stranger by now.
+bundle_server_running() { # <pid>
+    local _bsr_bin="$OMC_APP_BUNDLE_PATH/Contents/Support/Llama.cpp/llama-server"
+    local _bsr_args
+    _bsr_args=$(/bin/ps -p "$1" -o args= 2>/dev/null)
+    case "$_bsr_args" in
+        "$_bsr_bin"|"$_bsr_bin "*) return 0 ;;
+    esac
+    return 1
+}
+
+# server_registered_elsewhere <server_pid> <host_pid> - 0 when a host other than <host_pid> also
+# has <server_pid> registered (see stop_orphaned_servers).
+server_registered_elsewhere() { # <server_pid> <host_pid>
+    local _sre_hosts="$("$plister" get keys "$prefs" "/server-hosts" 2>/dev/null)"
+    local _sre_host
+    while IFS= read -r _sre_host; do
+        [ -z "$_sre_host" ] && continue
+        [ "$_sre_host" = "$2" ] && continue
+        "$plister" get type "$prefs" "/server-hosts/$_sre_host/$1" >/dev/null 2>&1 && return 0
+    done <<< "$_sre_hosts"
+    return 1
+}
+
 # _collect_descendants <pid>  ->  prints every descendant pid, one per line.
 _collect_descendants() {
     local _cd_kid
@@ -226,10 +277,10 @@ reap_orphaned_bundle_processes() {
         _rp_hosts=$("$plister" get keys "$prefs" "/server-hosts" 2>/dev/null)
         while IFS= read -r _rp_host; do
             [ -z "$_rp_host" ] && continue
-            kill -0 "$_rp_host" 2>/dev/null || continue          # host app gone -> its session is orphaned
             _rp_servers=$("$plister" get keys "$prefs" "/server-hosts/$_rp_host" 2>/dev/null)
             while IFS= read -r _rp_server; do
                 [ -z "$_rp_server" ] && continue
+                server_host_alive "$_rp_host" "$_rp_server" || continue   # host app gone -> orphaned
                 kill -0 "$_rp_server" 2>/dev/null || continue    # already dead -> nothing to shield
                 protected="${protected}${_rp_server} "           # keep this llama-server
             done <<< "$_rp_servers"
@@ -697,6 +748,11 @@ register_started_server() {
     [ -n "$server_port" ] && "$plister" insert "port" string "$server_port" "$prefs" "/server-info/$server_pid"
     [ -n "$model_size" ]  && "$plister" insert "size" string "$model_size" "$prefs" "/server-info/$server_pid"
     [ -n "$dialog_guid" ] && "$plister" insert "dialog" string "$dialog_guid" "$prefs" "/server-info/$server_pid"
+    # The host's start time, so a later reader can tell this host from a process that inherits its
+    # pid (server_host_alive). insert replaces a host_start that a recycled server pid left behind;
+    # an empty stamp means the host is gone already, and server_host_alive fails it before reading one.
+    local host_start="$(process_start_stamp "$host_pid")"
+    [ -n "$host_start" ] && "$plister" insert "host_start" string "$host_start" "$prefs" "/server-info/$server_pid"
     echo "registered server pid=$server_pid port=$server_port size=$model_size dialog=$dialog_guid"
 }
 
@@ -740,18 +796,34 @@ stop_all_bundle_servers() {
 
 # stop_orphaned_servers — TERM any registered server whose host app is gone; prune entries.
 stop_orphaned_servers() {
-    local host_pids server_pids host_pid server_pid
+    local host_pids server_pids host_pid server_pid host_live
     host_pids=$("$plister" get keys "$prefs" "/server-hosts" 2>/dev/null)
     while read -r host_pid; do
         [ -z "$host_pid" ] && continue
-        if ! /bin/ps -p "$host_pid" >/dev/null 2>&1; then
-            server_pids=$("$plister" get keys "$prefs" "/server-hosts/$host_pid" 2>/dev/null)
-            while read -r server_pid; do
-                [ -z "$server_pid" ] && continue
-                /bin/ps -p "$server_pid" >/dev/null 2>&1 && kill -TERM "$server_pid"
-                "$plister" delete "$prefs" "/server-info/$server_pid" 2>/dev/null
-            done <<< "$server_pids"
-            "$plister" delete "$prefs" "/server-hosts/$host_pid"
+        # Decided per server, not per host: each server recorded the start time of the host it
+        # belongs to, so a host pid that a newer app instance inherited can hold servers of both -
+        # the old one's to stop, its own to keep.
+        server_pids=$("$plister" get keys "$prefs" "/server-hosts/$host_pid" 2>/dev/null)
+        host_live=0
+        while read -r server_pid; do
+            [ -z "$server_pid" ] && continue
+            if server_host_alive "$host_pid" "$server_pid"; then
+                host_live=1
+                continue
+            fi
+            # A dead host's stale entry can name a server pid that the kernel has since handed to a
+            # NEW llama-server, registered by another, live host - the info under /server-info is
+            # then that server's. Forget only this host's claim on it.
+            if server_registered_elsewhere "$server_pid" "$host_pid"; then
+                "$plister" delete "$prefs" "/server-hosts/$host_pid/$server_pid" 2>/dev/null
+                continue
+            fi
+            bundle_server_running "$server_pid" && kill -TERM "$server_pid" 2>/dev/null
+            "$plister" delete "$prefs" "/server-info/$server_pid" 2>/dev/null
+            "$plister" delete "$prefs" "/server-hosts/$host_pid/$server_pid" 2>/dev/null
+        done <<< "$server_pids"
+        if [ "$host_live" = "0" ]; then
+            "$plister" delete "$prefs" "/server-hosts/$host_pid" 2>/dev/null
         fi
     done <<< "$host_pids"
 }
@@ -808,7 +880,7 @@ stop_window_server() {
     return 0
 }
 
-# prune_server_registry <front_pid> - the terminate-time teardown of the registry.
+# prune_server_registry <host_pid> - the terminate-time teardown of the registry.
 #
 # Two halves that look alike and are not the same operation. OUR host's servers are stopped
 # because the app they belong to is going away. Another host's are stopped only if that host is
@@ -820,19 +892,19 @@ stop_window_server() {
 # runs the REAL bundle, match the developer's own running copy of the app - so the handler as a
 # whole can never be dispatched by a test. This half touches nothing but the registry and the
 # pids recorded in it, both of which a test can own outright.
-prune_server_registry() { # <front_pid>
-    local front="$1" server_pids server_pid
-    if [ -n "$front" ]; then
-        server_pids=$("$plister" get keys "$prefs" "/server-hosts/$front" 2>/dev/null)
-        # Reports what was actually FOUND, not merely that this branch was entered. The
-        # frontmost process at terminate is often some other app entirely, with nothing
-        # registered under it, and a line claiming "killing its servers" on every quit makes
-        # this log useless for the one bug it exists to diagnose - whether the pid recorded as
-        # the registry host at launch is still the pid we see here.
+prune_server_registry() { # <host_pid>
+    local host="$1" server_pids server_pid
+    if [ -n "$host" ]; then
+        server_pids=$("$plister" get keys "$prefs" "/server-hosts/$host" 2>/dev/null)
+        # Reports what was actually FOUND, not merely that this branch was entered. A quit with
+        # no model loaded has nothing registered under this app, and a line claiming "killing
+        # its servers" on every quit makes this log useless for the one bug it exists to
+        # diagnose - whether the pid recorded as the registry host at launch is still the pid
+        # we see here.
         if [ -n "$server_pids" ]; then
-            srvlog "TERMINATE host=$front == front -> OUR APP branch, killing its servers"
+            srvlog "TERMINATE host=$host -> OUR APP branch, killing its servers"
         else
-            srvlog "TERMINATE front=$front has no registered servers - nothing of ours to stop"
+            srvlog "TERMINATE host=$host has no registered servers - nothing of ours to stop"
         fi
         while IFS= read -r server_pid; do
             [ -z "$server_pid" ] && continue
@@ -842,7 +914,7 @@ prune_server_registry() { # <front_pid>
             fi
             "$plister" delete "$prefs" "/server-info/$server_pid" 2>/dev/null
         done <<< "$server_pids"
-        "$plister" delete "$prefs" "/server-hosts/$front" 2>/dev/null
+        "$plister" delete "$prefs" "/server-hosts/$host" 2>/dev/null
     fi
     # Every OTHER host, by the dead-host rule. Same code the launch path uses, deliberately:
     # two spellings of "is this host still alive" is how a live instance eventually gets read
@@ -1280,10 +1352,13 @@ To load it without one, turn off \"Run Engine in Sandbox\" in Select Local Model
         r=11
     fi
     if [ "$r" = 0 ]; then
-        register_started_server "${OMC_FRONT_PROCESS_ID}" "$server_pid" "$model_path" "$win" "$port" "$model_size"
-        srvlog "LAUNCH ok server=$server_pid port=$port win=$win registered_host=${OMC_FRONT_PROCESS_ID} app_pids=[$(srvlog_apppids)] hosts=[$(srvlog_hosts)] model=$LAUNCHED_MODEL_LABEL"
+        # Registered under this app's own pid. Not OMC_FRONT_PROCESS_ID, the frontmost app: with a
+        # load started while another app was in front, that app became the host, and its life,
+        # not Cadabra's, decided when the dead-host sweep stopped the server.
+        register_started_server "${OMC_APP_PROCESS_ID}" "$server_pid" "$model_path" "$win" "$port" "$model_size"
+        srvlog "LAUNCH ok server=$server_pid port=$port win=$win registered_host=${OMC_APP_PROCESS_ID} app_pids=[$(srvlog_apppids)] hosts=[$(srvlog_hosts)] model=$LAUNCHED_MODEL_LABEL"
     else
-        srvlog "LAUNCH failed r=$r server=$server_pid port=$port win=$win front=${OMC_FRONT_PROCESS_ID}"
+        srvlog "LAUNCH failed r=$r server=$server_pid port=$port win=$win app=${OMC_APP_PROCESS_ID}"
     fi
     return "$r"
 }

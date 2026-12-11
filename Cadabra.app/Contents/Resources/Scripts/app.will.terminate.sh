@@ -3,8 +3,8 @@
 source "$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/aichat.server.library.sh"
 
 echo "[$(/usr/bin/basename "$0")]"
-echo "OMC_FRONT_PROCESS_ID: ${OMC_FRONT_PROCESS_ID}"
-srvlog "TERMINATE enter front=${OMC_FRONT_PROCESS_ID} app_pids=[$(srvlog_apppids)] hosts=[$(srvlog_hosts)] v2_servers=[$(srvlog_servers)]"
+echo "OMC_APP_PROCESS_ID: ${OMC_APP_PROCESS_ID}"
+srvlog "TERMINATE enter app=${OMC_APP_PROCESS_ID} app_pids=[$(srvlog_apppids)] hosts=[$(srvlog_hosts)] v2_servers=[$(srvlog_servers)]"
 
 echo "Cancel any in-progress Hugging Face downloads"
 if [ -n "$OMC_FRONT_PROCESS_ID" ]; then
@@ -41,7 +41,7 @@ echo "binary + pinned port, independent of OMC_FRONT_PROCESS_ID / app-exe pgrep,
 stop_all_bundle_servers
 
 echo "Prune registry: our own servers, plus any registered server whose host app is gone"
-prune_server_registry "$OMC_FRONT_PROCESS_ID"
+prune_server_registry "$OMC_APP_PROCESS_ID"
 
 # Belt-and-suspenders for the ACP agent: mlx-agent is the Chat element's child and its stdin
 # closes when the app goes away, so it normally exits by itself (verified: on a hard kill of

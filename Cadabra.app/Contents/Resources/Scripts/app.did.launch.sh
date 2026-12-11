@@ -47,6 +47,18 @@ if [ -f "$mcp_app_support/snapshot-sessions.tsv" ]; then
     ) >/dev/null 2>&1 &
 fi
 
+# llama-servers (and MCP servers, agents) of a Cadabra that is gone: a crash or a force quit skips
+# app.will.terminate, and each server keeps its model in memory and its port until a sweep reaches
+# it. The model load runs the same sweep before it claims a port; running it here as well hands the
+# memory back at launch instead of at the next load. Safe beside another running Cadabra: a server
+# is stopped only when the app that registered it is gone (server_host_alive), and the bundle-wide
+# reap only touches processes no running parent owns. In the background, as above.
+(
+    source "$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/aichat.server.library.sh"
+    [ -f "$prefs" ] && stop_orphaned_servers
+    reap_orphaned_bundle_processes
+) >/dev/null 2>&1 &
+
 # Cadabra's short-lived files (cadabra_run_file) that a crash or a force quit left behind: those
 # untouched for a day or more. Not all of them: another Cadabra may be running.
 if [ -d "$cadabra_run_dir" ]; then

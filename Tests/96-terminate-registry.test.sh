@@ -42,7 +42,20 @@ spawn_sleeper() {
     printf '%s\n' "$!" >> "$SLEEPERS"
     printf '%s\n' "$!"
 }
+# A sleep whose command line is this bundle's llama-server. The dead-host sweep signals a recorded
+# server pid only while it still runs that binary (a pid read back from the registry may name a
+# stranger by now), so a stand-in for a server it must STOP has to look like one. bash for `exec -a`,
+# which /bin/sh lacks; the sleep keeps the pid bash had, so the recorded pid is the one ps shows.
+spawn_fake_server() {
+    /bin/bash -c 'exec -a "$1" /bin/sleep 300' _ "$OMC_APP_BUNDLE_PATH/Contents/Support/Llama.cpp/llama-server" \
+        >/dev/null 2>&1 &
+    printf '%s\n' "$!" >> "$SLEEPERS"
+    printf '%s\n' "$!"
+}
 alive() { /bin/ps -p "$1" >/dev/null 2>&1 && echo 1 || echo 0; }
+stamp_of() { cad_call_lib aichat.server.library.sh process_start_stamp "$1"; }
+# set_host_start <file> <server-pid> <stamp> - what register_started_server records with a server.
+set_host_start() { "$P" insert "host_start" string "$3" "$1" "/server-info/$2" >/dev/null 2>&1; }
 # A TERM is delivered asynchronously, so "it died" is a thing to wait for, not to assert
 # immediately. Waiting for the EXPECTED state rather than sleeping keeps a slow machine from
 # turning a correct teardown into a red check.
@@ -110,13 +123,107 @@ section "a dead instance's leftovers are cleaned up"
 # launchd and its host entry behind. Nobody else will ever claim them.
 REG="$OMCTEST_WORK/orphan.plist"
 mk_reg "$REG"
-orphan=$(spawn_sleeper)
+orphan=$(spawn_fake_server)
 reg_add "$REG" "$DEAD" "$orphan"
 prune "$REG" "$$"
 wait_gone "$orphan"
 check "the orphaned server is stopped"   "0" "$(alive "$orphan")"
 check "  and its dead host is pruned"    "0" "$(has_host "$REG" "$DEAD")"
 check "  and its size record removed"    "0" "$(has_info "$REG" "$orphan")"
+
+section "a dead host's recorded server pid now held by a stranger is forgotten, not signalled"
+# A server pid read back from the registry after a crash may have been handed to any process since.
+# Its entry goes; the process is not ours to stop.
+REG="$OMCTEST_WORK/stranger.plist"
+mk_reg "$REG"
+stranger=$(spawn_sleeper)
+reg_add "$REG" "$DEAD" "$stranger"
+prune "$REG" "$$"
+check "the stranger is still running"    "1" "$(alive "$stranger")"
+check "  the dead host is pruned"        "0" "$(has_host "$REG" "$DEAD")"
+check "  and the stale record removed"   "0" "$(has_info "$REG" "$stranger")"
+
+section "a host pid now held by a different process is a dead host"
+# The registry recorded the host's start time; a live process at that pid that started at another
+# moment is not the host, however alive it is. kill -0 alone shielded such servers forever.
+REG="$OMCTEST_WORK/recycled-host.plist"
+mk_reg "$REG"
+impostor=$(spawn_sleeper)
+server=$(spawn_fake_server)
+reg_add "$REG" "$impostor" "$server"
+set_host_start "$REG" "$server" "Thu Jan 1 00:00:00 1970"
+prune "$REG" "$$"
+wait_gone "$server"
+check "its server is stopped"            "0" "$(alive "$server")"
+check "  the impostor is untouched"      "1" "$(alive "$impostor")"
+check "  and the entry is pruned"        "0" "$(has_host "$REG" "$impostor")"
+
+section "a host whose start time still matches keeps its server"
+# The control for the section above: the same shape with the true stamp must change nothing.
+REG="$OMCTEST_WORK/matching-host.plist"
+mk_reg "$REG"
+host=$(spawn_sleeper)
+server=$(spawn_fake_server)
+reg_add "$REG" "$host" "$server"
+set_host_start "$REG" "$server" "$(stamp_of "$host")"
+prune "$REG" "$$"
+check "the teardown ran"                 "0" "$?"
+check "its server is running"            "1" "$(alive "$server")"
+check "  and still registered"           "1" "$(has_host "$REG" "$host")"
+kill -TERM "$server" 2>/dev/null
+
+section "a zombie host is a dead host"
+# A crashed host its parent has not collected (seen with an app started under a debugger) still
+# answers kill -0. Made here by a bash that backgrounds a child that exits, then execs a sleep that
+# never waits for it.
+REG="$OMCTEST_WORK/zombie-host.plist"
+mk_reg "$REG"
+zfile="$OMCTEST_WORK/zombie.pid"
+/bin/rm -f "$zfile"
+/bin/bash -c '/usr/bin/true & printf "%s\n" "$!" > "$1"; exec /bin/sleep 300' _ "$zfile" >/dev/null 2>&1 &
+printf '%s\n' "$!" >> "$SLEEPERS"
+omc_wait_for "[ -s '$zfile' ]" 5
+zombie=$(/bin/cat "$zfile")
+omc_wait_for "/bin/ps -p $zombie -o stat= | /usr/bin/grep -q Z" 5
+check "the fixture made a zombie"        "1" "$(/bin/ps -p "$zombie" -o stat= | /usr/bin/grep -c Z)"
+server=$(spawn_fake_server)
+reg_add "$REG" "$zombie" "$server"
+prune "$REG" "$$"
+wait_gone "$server"
+check "its server is stopped"            "0" "$(alive "$server")"
+check "  and the zombie host is pruned"  "0" "$(has_host "$REG" "$zombie")"
+
+section "a server pid a live host registered since is left to that host"
+# A dead host's stale entry names a pid the kernel has since given to a NEW server of a live
+# instance, whose own record now sits under /server-info. Only the dead host's claim goes.
+REG="$OMCTEST_WORK/reused-server.plist"
+mk_reg "$REG"
+host=$(spawn_sleeper)
+server=$(spawn_fake_server)
+reg_add "$REG" "$host" "$server"
+set_host_start "$REG" "$server" "$(stamp_of "$host")"
+"$P" insert "$DEAD" dict "$REG" /server-hosts >/dev/null 2>&1
+"$P" insert "$server" string "/m/x.gguf" "$REG" "/server-hosts/$DEAD" >/dev/null 2>&1
+prune "$REG" "$$"
+check "the live host's server is running" "1" "$(alive "$server")"
+check "  the dead host's claim is gone"  "0" "$(has_host "$REG" "$DEAD")"
+check "  the live registration remains"  "1" "$(has_host "$REG" "$host")"
+check "  with its record intact"         "1" "$(has_info "$REG" "$server")"
+kill -TERM "$server" 2>/dev/null
+
+section "registration records the host's start time, the same in any time zone or language"
+# The stamp lives in the registry for hours and decides what gets stopped, so it must not change
+# when the Mac changes time zone or a second copy runs with another LANG.
+host=$(spawn_sleeper)
+here=$(stamp_of "$host")
+there=$(TZ=Asia/Tokyo LC_ALL=fr_FR.UTF-8 LANG=fr_FR.UTF-8 cad_call_lib aichat.server.library.sh process_start_stamp "$host")
+check "the stamp is not empty"           "1" "$([ -n "$here" ] && echo 1 || echo 0)"
+check "  and the same elsewhere"         "$here" "$there"
+REG="$OMCTEST_WORK/register.plist"
+mk_reg "$REG"
+CAD_PREFS_OVERRIDE="$REG" cad_call_lib aichat.server.library.sh register_started_server \
+    "$host" "$DEAD" "/m/x.gguf" "win" "8150" "7000" >/dev/null 2>&1
+check "the registration carries it"      "$here" "$("$P" get string "$REG" "/server-info/$DEAD/host_start" 2>/dev/null)"
 
 section "a registry with nothing of ours in it is left as it was"
 # The negative control the two above need. Without it, "our servers were stopped" is satisfied
