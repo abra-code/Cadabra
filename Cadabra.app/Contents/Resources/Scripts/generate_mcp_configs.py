@@ -771,24 +771,29 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(server_order))
 # hold the shell back after its first command. The shell itself is held back once outside
 # content arrived, so a page found by search cannot make it send anything unseen.
 #
-# Fail-closed where unsure: a tool without an openWorldHint counts as reaching out, a server
-# not known to be without network counts as having it (the Local server in a box: a kept box
-# can reach hosts of its own rules), and an mlx-agent that does not know
-# gatedOnlyAfterOutsideContent asks for those tools every time.
+# In a box nothing is held back: every server runs in the box, the box is the boundary and its
+# network rules decide what can be reached, and a prompt there would pause a session the user
+# boxed so it could run unattended. Results of the search server still count as outside content,
+# so the model gets them in their envelope.
+#
+# Fail-closed where unsure on this Mac: a tool without an openWorldHint counts as reaching out,
+# and an mlx-agent that does not know gatedOnlyAfterOutsideContent asks for those tools every
+# time.
 AUTO_MODE_NETWORK_FREE = {"pdf", "time"}
 AUTO_MODE_FIXED_DESTINATION = {"search": {"search"}}
 AUTO_MODE_OUTSIDE_CONTENT_SERVERS = {"search"}
 
 def auto_mode_server_reaches_network(name):
+    """On this Mac (in a box nothing is held back; see auto_mode_held_back)."""
     if name in AUTO_MODE_NETWORK_FREE:
         return False
-    if name == "local" and not box.box:
+    if name == "local":
         return bool(allow_network)
     return True
 
 def auto_mode_held_back(name, tools, gated):
     """The gated tools that keep asking once outside content is in the conversation."""
-    if not auto_mode_server_reaches_network(name):
+    if box.box or not auto_mode_server_reaches_network(name):
         return []
     open_world = {tool["name"] for tool in tools
                   if (tool.get("annotations") or {}).get("openWorldHint") is not False}

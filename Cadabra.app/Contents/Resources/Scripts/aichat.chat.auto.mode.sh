@@ -2,7 +2,8 @@
 # aichat.chat.auto.mode.sh
 # The Auto Mode toggle in a chat window's model bar: the window's tools run without asking, but
 # for the tools that could send data out over the network once the conversation holds content
-# from the web (aichat.allow.folder.library.sh, AUTO MODE IN A CHAT WINDOW). Changes this window
+# from the web, on this Mac only; in a box none asks (aichat.allow.folder.library.sh, AUTO MODE
+# IN A CHAT WINDOW). Changes this window
 # only: the config is generated again with the new setting and the window's mlx-agent reads it
 # between turns, keeping the conversation.
 

@@ -236,13 +236,13 @@ _allow_folder_buttons() {
 
 # AUTO MODE IN A CHAT WINDOW: a toggle after the buttons above, for a local model with tools,
 # on this Mac or in a box. On, the window's tools run without asking, but for the tools that
-# could send data out over the network once the conversation holds content from the web
-# (generate_mcp_configs.py --auto-approve). The window starts with the default of Agentic
-# Session Tools (mcp_window_auto_mode); the toggle changes this window only, at once, by the
-# way a folder allowed for the window takes: the config generated again, and SIGHUP to the agent
-# (aichat.chat.auto.mode.sh).
+# could send data out over the network once the conversation holds content from the web, on
+# this Mac only: in a box none is held back (generate_mcp_configs.py --auto-approve). The window
+# starts with the default of Agentic Session Tools (mcp_window_auto_mode); the toggle changes
+# this window only, at once, by the way a folder allowed for the window takes: the config
+# generated again, and SIGHUP to the agent (aichat.chat.auto.mode.sh).
 auto_mode_toggle_id=568
-auto_mode_help="Auto Mode: tools run without asking. Tools that could send data over the network ask again once a web page or search result is in the conversation."
+auto_mode_help="Auto Mode: tools run without asking. Tools that could send data over the network ask again once a web page or search result is in the conversation; tools in an AgentVM box never ask."
 
 # auto_mode_applies <window>  ->  0 when the window's tools are a local model's, with at least
 # one server, wherever they run, and its mlx-agent reloads them on SIGHUP.

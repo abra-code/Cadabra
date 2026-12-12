@@ -1,7 +1,7 @@
 #!/bin/sh
 # Tests/47-auto-mode.test.sh - Auto Mode: a local model's tools run without asking, but for the
 # tools that could send data out over the network once the conversation holds content from the
-# web. Covers the default of Agentic Session Tools, the window's own setting, the options the
+# web, on this Mac (in an AgentVM box none asks). Covers the default of Agentic Session Tools, the window's own setting, the options the
 # window's config is generated with, the policy the generator writes into the config, the toggle
 # in the model bar and its handler, and the dialog's checkbox.
 #
@@ -143,6 +143,36 @@ check "  in either order"                      "execute_command" "$(list_of "$CF
 generate --window-folders "$LIST" --box b1 --auto-approve
 check "  but the folders are still not an option of a box" "no" "$([ -f "$CFG" ] && echo yes || echo no)"
 /bin/rm -f "$LIST"
+
+section "the policy written into the config, tools in a box"
+# A stand-in for agent-vm exec: it applies the --env options, drops the rest up to "--" and runs
+# the server here, from the bundle as the box's tools folder, so the generator's probe works
+# without a running box.
+FAKE_VM="$WORK/agent-vm"
+printf '%s\n' '#!/bin/sh' \
+    'while [ $# -gt 0 ] && [ "$1" != "--" ]; do' \
+    '    if [ "$1" = "--env" ]; then export "$2"; shift; fi' \
+    '    shift' \
+    'done' \
+    'shift' \
+    'exec "$@"' > "$FAKE_VM"
+/bin/chmod 755 "$FAKE_VM"
+/bin/mkdir -p "$WORK/pycache"
+box_generate() {
+    generate --box b1 --agent-vm "$FAKE_VM" --project "$WORK/project" \
+        --guest-tools "$OMC_APP_BUNDLE_PATH/Contents" --guest-pycache "$WORK/pycache" "$@"
+}
+cad_call_lib aichat.mcp.servers.library.sh mcp_box_set_setting internet true
+box_generate
+check "without Auto Mode the shell and the search server's tools ask in a box too" \
+    "local pdf time search|1|expand_link fetch_content search" \
+    "$(names "$CFG")|$(list_of "$CFG" local gatedTools | /usr/bin/grep -c execute_command)|$(list_of "$CFG" search gatedTools | /usr/bin/tr ' ' '\n' | /usr/bin/sort | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
+box_generate --auto-approve
+check "with it nothing in the box asks, outside content or not: the box is the boundary" "-|-|-|-|-|-" \
+    "$(list_of "$CFG" local gatedTools)|$(list_of "$CFG" local gatedOnlyAfterOutsideContent)|$(list_of "$CFG" search gatedTools)|$(list_of "$CFG" search gatedOnlyAfterOutsideContent)|$(list_of "$CFG" pdf gatedTools)|$(list_of "$CFG" time gatedTools)"
+check "  and search results still count as outside content" "search fetch_content expand_link" \
+    "$(list_of "$CFG" search outsideContentTools)"
+cad_call_lib aichat.mcp.servers.library.sh mcp_box_set_setting internet false
 
 section "the toggle in the model bar"
 toggled() { cad_journal 548 | /usr/bin/grep 'omc_insert_element {"type":"Toggle","id":568' | /usr/bin/tail -1 | /usr/bin/sed 's/^omc_insert_element //'; }
