@@ -633,6 +633,36 @@ out=$(engine chat_engine_transport_config w2 external "" false "claude-agent-acp
 check "one set to this Mac runs here"    "0|0" "$(printf '%s\n' "$out" | /usr/bin/head -1)|$(cad_has "$out" '"exec"')"
 check "  with agent-vm never run"        "0" "$([ -f "$FAKE_AGENTVM_DIR/log" ] && echo 1 || echo 0)"
 
+section "on this Mac, the agent's stored level reaches its transport"
+fake_reset
+cad_reset
+cad_call mcp_prefs_write_defaults >/dev/null 2>&1; cad_call mcp_prefs_set_string servers/local/project "$PROJECT"
+cad_call acp_agent_store claude-code-acp "claude-agent-acp"
+cad_call acp_agent_set_run_in claude-code-acp mac
+out=$(engine chat_engine_transport_config w1 external "" false "claude-agent-acp")
+check "its own settings send no mode"    "0|1|0" "$(printf '%s\n' "$out" | /usr/bin/head -1)|$(cad_has "$out" '"command"')|$(cad_has "$out" 'sessionConfig')"
+cad_call acp_agent_set_mac_level claude-code-acp free
+out=$(engine chat_engine_transport_config w1 external "" false "claude-agent-acp")
+check "working without asking sends Claude's mode for it" "0|1" "$(printf '%s\n' "$out" | /usr/bin/head -1)|$(cad_has "$out" '"sessionConfig": {"mode": "bypassPermissions"}')"
+cad_call acp_agent_set_mac_level claude-code-acp plan
+out=$(engine chat_engine_transport_config w1 external "" false "claude-agent-acp")
+check "  and planning, its plan mode"    "1" "$(cad_has "$out" '"mode": "plan"')"
+"$cad_plister" set dict "$cad_settings" /agents/macLevel/claude-code-acp >/dev/null 2>&1
+alerts_reset
+out=$(engine chat_engine_transport_config w1 external "" false "claude-agent-acp")
+check "a level that cannot be read does not start the agent" "0" "$(cad_has "$out" '"command"')"
+check "  saying what to do"              "1" "$(alerts_mention 'choose that again under Tools > External ACP Agent')"
+cad_call acp_agent_store custom "my-agent --acp"
+cad_call acp_agent_set_run_in custom mac
+cad_call acp_agent_set_mac_level custom free
+alerts_reset
+out=$(engine chat_engine_transport_config w1 external "" false "my-agent --acp")
+check "a command of the user's own is never started at a level Cadabra cannot apply" "0|1" "$(cad_has "$out" '"command"')|$(alerts_count)"
+cad_call acp_agent_set_mac_level custom default
+out=$(engine chat_engine_transport_config w1 external "" false "my-agent --acp")
+check "  but runs on its own settings"   "1|0" "$(cad_has "$out" '"command"')|$(cad_has "$out" 'sessionConfig')"
+check "  with agent-vm never run"        "0" "$([ -f "$FAKE_AGENTVM_DIR/log" ] && echo 1 || echo 0)"
+
 section "quitting releases this Cadabra's rows and no other's"
 fake_reset
 /bin/cp "$FIXTURES/box-status-stopped.json" "$FAKE_AGENTVM_DIR/box-mine1.json"
