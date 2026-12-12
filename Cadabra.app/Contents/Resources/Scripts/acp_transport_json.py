@@ -11,12 +11,14 @@ Usage:
                           [--box NAME --agent-vm PATH [--agent-vm-home DIR] --project DIR
                            [--read-only] --level free|ask|plan [--agent-id ID]
                            [--secret NAME ...] [--env NAME=VALUE ...]]
+                          [--mac-level default|free|ask|plan --agent-id ID]
                           [--sandbox-out FILE [--tools-box NAME --agent-vm PATH
                            [--agent-vm-home DIR]]]
 
-    The named options come after the positional ones. The first set applies to engine
-    "external" only: the agent runs in an agent-vm box (see "IN A BOX" below). The second set
-    applies to the other engines: mlx-agent confines itself (see "THE AGENT'S SANDBOX" below).
+    The named options come after the positional ones. The first two sets apply to engine
+    "external" only: the agent runs in an agent-vm box (see "IN A BOX" below), or on this Mac at
+    a level (see "ON THIS MAC" below). The last set applies to the other engines: mlx-agent
+    confines itself (see "THE AGENT'S SANDBOX" below).
 
     [tools] is optional and defaults to "true": "readonly" hands the external agent only
     the servers that have no gated tools (see acp_mcp_servers); anything else hands over
@@ -73,6 +75,14 @@ project shared at the same path:
   into the box (generate_mcp_configs.py --client in-box), so the agent starts them in the box
   itself; "readonly" passes only servers with no gated tools, as on this Mac.
 
+ON THIS MAC (--mac-level): how much the agent asks, as the user chose it for this Mac.
+"default" adds nothing, and the agent's own settings decide. Another level is applied with the
+same recipe as in a box (the catalog's box.levels for --agent-id): a session mode goes out as
+"sessionConfig", which ChatView refuses to start without, and extra env joins the transport's
+env. A level with no recipe, or one marked unavailable, is refused with nothing on stdout: the
+agent would otherwise start with its own settings, which may be looser or stricter than the
+user chose, without saying so.
+
 THE AGENT'S SANDBOX (--sandbox-out): mlx-agent holds the model and the conversation, and a
 model's output decides which tools are called. With --sandbox-out it is started with
 `--sandbox-profile FILE`, a profile written here for this launch (inference_sandbox.agent_profile):
@@ -102,6 +112,7 @@ import inference_sandbox
 # Boxed agents get this long to answer initialize and session/new (a cold Node start in the guest).
 BOX_STARTUP_TIMEOUT_SECONDS = 60
 LEVELS = ("free", "ask", "plan")
+MAC_LEVELS = ("default",) + LEVELS
 
 
 def read_servers(cfg):
@@ -189,6 +200,32 @@ def acp_mcp_servers(servers, readonly_only=False):
                         if isinstance(env, dict) else []}
         out.append(entry)
     return out
+
+
+def parse_mac_options(words):
+    """The named options of an external agent on this Mac."""
+    parser = argparse.ArgumentParser(prog="acp_transport_json.py", add_help=False, allow_abbrev=False)
+    parser.add_argument("--mac-level", required=True, choices=MAC_LEVELS)
+    parser.add_argument("--agent-id", default="")
+    return parser.parse_args(words)
+
+
+def mac_level_settings(options):
+    """(session config, env) that hold the agent to its level on this Mac, or None after a
+    message on stderr."""
+    if options is None or options.mac_level == "default":
+        return {}, {}
+    recipe = catalog_box(options.agent_id) or {}
+    levels = recipe.get("levels") if isinstance(recipe.get("levels"), dict) else {}
+    level = levels.get(options.mac_level)
+    if not isinstance(level, dict) or level.get("unavailable"):
+        sys.stderr.write("acp_transport_json: Cadabra does not know how to make this agent %s on this Mac\n"
+                         % {"free": "work without asking", "ask": "ask before changes",
+                            "plan": "only plan"}[options.mac_level])
+        return None
+    session_config = {"mode": str(level["mode"])} if level.get("mode") else {}
+    env = level.get("env") if isinstance(level.get("env"), dict) else {}
+    return session_config, {str(k): str(v) for k, v in env.items()}
 
 
 def parse_box_options(words):
@@ -328,9 +365,12 @@ def main():
             break
     agent, engine, target, cfg, cwd = positional[0:5]
     options = None
+    mac_options = None
     sandbox = None
     try:
-        if engine == "external":
+        if engine == "external" and named and "--box" not in named:
+            mac_options = parse_mac_options(named)
+        elif engine == "external":
             options = parse_box_options(named)
         else:
             sandbox = parse_sandbox_options(named)
@@ -398,8 +438,15 @@ def main():
         # interpreter script. ChatView merges this over the inherited environment and it is
         # what resolves the shebang's `node` (ACPChatTransport.swift:92). The probe behind the
         # Test button uses the identical value, so the two cannot disagree. See acp_agent_env.
-        transport = {"command": argv, "cwd": cwd,
-                     "env": {"PATH": acp_agent_env.launch_path()}}
+        level_settings = mac_level_settings(mac_options)
+        if level_settings is None:
+            return
+        session_config, level_env = level_settings
+        environment = dict(level_env)
+        environment["PATH"] = acp_agent_env.launch_path()
+        transport = {"command": argv, "cwd": cwd, "env": environment}
+        if session_config:
+            transport["sessionConfig"] = session_config
         servers = acp_mcp_servers(read_servers(cfg), readonly_only=(tools != "true"))
         if servers:
             transport["mcpServers"] = servers

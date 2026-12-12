@@ -616,6 +616,12 @@ acp_agent_store() {
 #   /agents/level/<id> : string - in a box: "free" (the default; works without asking - the box
 #                        and the snapshot are the protection), "ask" (asks before changes) or
 #                        "plan" (plans only). The catalog says how each agent is told.
+#   /agents/macLevel/<id> : string - on this Mac: "default" (the default; the agent's own
+#                        settings decide, and Cadabra tells it nothing), "ask", "plan" or "free".
+#                        Kept apart from the box level, so an agent moved out of a box never
+#                        brings "free" with it: on this Mac it runs as the user, unconfined.
+#                        Only the levels the catalog can apply are offered (acp_catalog.py
+#                        mac-levels), and the same recipes (box.levels) apply them.
 # <id> is the stored agent id: a catalog id, "custom:N" for a saved agent, or "custom" for a
 # command with no record. The readers return the stored text as it is, empty meaning the
 # default; it is validated where it is used (boxsession_start, acp_transport_json.py), so a
@@ -644,6 +650,11 @@ acp_agent_run_in() {
 # acp_agent_level <id>  ->  the stored level, "free" when none is stored
 acp_agent_level() {
     _acp_agent_per_agent level "$1" free
+}
+
+# acp_agent_mac_level <id>  ->  the stored level on this Mac, "default" when none is stored
+acp_agent_mac_level() {
+    _acp_agent_per_agent macLevel "$1" default
 }
 
 # _acp_agent_set_per_agent <dict> <id> <value>  ->  /agents/<dict>/<id> set and read back;
@@ -684,6 +695,19 @@ acp_agent_set_level() {
         *) return 2 ;;
     esac
     _acp_agent_set_per_agent level "$1" "$2"
+}
+
+# acp_agent_set_mac_level <id> <default|free|ask|plan>  ->  0 once stored; 2 for another value
+# or an id that cannot be a key; 1 when the write did not land.
+acp_agent_set_mac_level() {
+    case "$1" in
+        ''|*/*) return 2 ;;
+    esac
+    case "$2" in
+        default|free|ask|plan) ;;
+        *) return 2 ;;
+    esac
+    _acp_agent_set_per_agent macLevel "$1" "$2"
 }
 
 # acp_agent_box_launch <queued launch>  ->  the stored agent's id when the launch runs the

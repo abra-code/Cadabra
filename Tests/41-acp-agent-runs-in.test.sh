@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests/41-acp-agent-runs-in.test.sh - the Select ACP Agent window's "Runs in" and level pickers:
+# Tests/41-acp-agent-runs-in.test.sh - the Select ACP Agent window's "Runs in" and Agent Autonomy pickers:
 # which places are offered (this Mac, kept boxes, a disposable box from each ready image), how
 # each agent's stored choice is shown and followed by the rest of the window, and what Continue
 # stores and where it goes next. agent-vm is fake_agent_vm.sh, as in tests 45-48.
@@ -36,8 +36,8 @@ options() {
         'import json, sys; print(" ".join(o.get("tag", "|" + o.get("section", "-")) for o in json.load(sys.stdin)))' 2>&1
 }
 
-# continue_with <agent id> <command> <run-in> <level>  ->  Continue pressed with that agent on
-# screen and those picker values.
+# continue_with <agent id> <command> <run-in> <level> [level on this Mac]  ->  Continue pressed
+# with that agent on screen and those picker values.
 continue_with() {
     omc_control "$PANE_OWNER_ID" "$1"
     omc_table_cell "$TABLE_ID" 4 "$1"
@@ -46,12 +46,13 @@ continue_with() {
     omc_control "$USE_TOOLS_PICKER_ID" true
     omc_control "$RUN_IN_PICKER_ID" "$3"
     omc_control "$LEVEL_PICKER_ID" "$4"
+    omc_control "$MAC_LEVEL_PICKER_ID" "${5:-}"
     chains_reset
     omc_run aichat.select.external.agent.ok
 }
 
 section "the ids this file drives are the ones the window declares"
-check "the row, the two pickers, Keys... and Set Up AgentVM..." "31 32 34 36 37" "$BOX_ROW_ID $RUN_IN_PICKER_ID $LEVEL_PICKER_ID $KEYS_BUTTON_ID $SETUP_BUTTON_ID"
+check "the Runs in row, its picker, the box level picker, Keys... and Set Up AgentVM..." "31 32 34 36 37" "$BOX_ROW_ID $RUN_IN_PICKER_ID $LEVEL_PICKER_ID $KEYS_BUTTON_ID $SETUP_BUTTON_ID"
 
 section "the window offers this Mac, the kept boxes and a disposable box from each ready image"
 cad_reset
@@ -163,13 +164,13 @@ cad_call acp_agent_set_run_in claude-code-acp mac
 omc_control "$PANE_OWNER_ID" claude-code-acp
 omc_control "$RUN_IN_PICKER_ID" box:try1
 omc_run aichat.select.external.agent.runin.changed
-check "a box shows the level picker"     "1" "$(ui_visible "$LEVEL_PICKER_ID")"
+check "a box shows its level picker in the Agent Autonomy row" "1|1|0" "$(ui_visible "$AUTONOMY_ROW_ID")|$(ui_visible "$LEVEL_PICKER_ID")|$(ui_visible "$MAC_LEVEL_PICKER_ID")"
 check "  and leaves tools as chosen, offered" "true|1" "$(ui_value "$USE_TOOLS_PICKER_ID")|$(ui_enabled "$USE_TOOLS_PICKER_ID")"
 check "  with nothing stored yet"        "mac" "$(cad_call acp_agent_run_in claude-code-acp)"
 check "  and Keys... for Claude"         "1" "$(ui_visible "$KEYS_BUTTON_ID")"
 omc_control "$RUN_IN_PICKER_ID" mac
 omc_run aichat.select.external.agent.runin.changed
-check "this Mac hides it again"          "0|1" "$(ui_visible "$LEVEL_PICKER_ID")|$(ui_enabled "$USE_TOOLS_PICKER_ID")"
+check "this Mac swaps in its own"        "1|0|1|1" "$(ui_visible "$AUTONOMY_ROW_ID")|$(ui_visible "$LEVEL_PICKER_ID")|$(ui_visible "$MAC_LEVEL_PICKER_ID")|$(ui_enabled "$USE_TOOLS_PICKER_ID")"
 check "  and Keys..."                    "0" "$(ui_visible "$KEYS_BUTTON_ID")"
 omc_control "$PANE_OWNER_ID" "custom:1"
 omc_control "$RUN_IN_PICKER_ID" box:try1
@@ -403,9 +404,120 @@ ui_reset
 omc_run aichat.select.external.agent.init
 check "the level picker selects nothing" "" "$(ui_value "$LEVEL_PICKER_ID")"
 continue_with claude-code-acp "claude-agent-acp" box:try1 ""
-check "Continue in a box is refused"     "1" "$(cad_has "$(ui_value "$RESULT_TEXT_ID")" 'how much this agent asks')"
+check "Continue in a box is refused"     "1" "$(cad_has "$(ui_value "$RESULT_TEXT_ID")" 'Agent Autonomy level for this agent in the AgentVM box')"
 check "  and the level is not overwritten" "damaged" "$(cad_call acp_agent_level claude-code-acp)"
 continue_with claude-code-acp "claude-agent-acp" mac ""
 check "on this Mac the default is kept"  "mac|free" "$(cad_call acp_agent_run_in claude-code-acp)|$(cad_call acp_agent_level claude-code-acp)"
+
+# mac_options  ->  the level-on-this-Mac picker's option tags, space-joined.
+mac_options() {
+    ui_prop "$MAC_LEVEL_PICKER_ID" options | "$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3" -c \
+        'import json, sys; print(" ".join(o.get("tag", "|") for o in json.load(sys.stdin)))' 2>&1
+}
+
+# mac_titles  ->  the level-on-this-Mac picker's option titles, "/"-joined.
+mac_titles() {
+    ui_prop "$MAC_LEVEL_PICKER_ID" options | "$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3" -c \
+        'import json, sys; print("/".join(o.get("title", "|") for o in json.load(sys.stdin)))' 2>&1
+}
+
+section "on this Mac, the level picker offers what the catalog can apply, with the agent's own settings first"
+check "the ids"                          "39 33 34 35" "$AUTONOMY_ROW_ID $MAC_LEVEL_PICKER_ID $LEVEL_PICKER_ID $MAC_LEVEL_CAUTION_ID"
+check "both pickers are Agent Autonomy, in the row" "Agent Autonomy|Agent Autonomy" \
+    "$(/usr/bin/jq -r --argjson row "$AUTONOMY_ROW_ID" '[.. | objects | select(.id == $row) | .. | objects | select(.type == "Picker") | .properties.title] | join("|")' \
+        "$OMC_APP_BUNDLE_PATH/Contents/Resources/Base.lproj/aichat.select.external.agent.json" 2>&1)"
+cad_reset
+fake_reset
+cad_call acp_agent_store claude-code-acp "claude-agent-acp"
+ui_reset
+omc_run aichat.select.external.agent.init
+check "it shows for an agent on this Mac" "1|1|0" "$(ui_visible "$AUTONOMY_ROW_ID")|$(ui_visible "$MAC_LEVEL_PICKER_ID")|$(ui_visible "$LEVEL_PICKER_ID")"
+check "  with every level Claude can be held to, most freedom first" "default free ask plan" "$(mac_options)"
+check "  in the box picker's words"      "Agent's own settings/Works without asking/Asks before changes/Only plans" "$(mac_titles)"
+check "  the agent's own settings by default" "default" "$(ui_value "$MAC_LEVEL_PICKER_ID")"
+check "  with no caution"                "0" "$(ui_visible "$MAC_LEVEL_CAUTION_ID")"
+omc_table_cell "$TABLE_ID" 3 "codex-acp"
+omc_table_cell "$TABLE_ID" 4 codex-acp
+omc_run aichat.select.external.agent.selection.changed
+check "Codex has no plan level"          "default free ask" "$(mac_options)"
+omc_control "$PANE_OWNER_ID" codex-acp
+omc_control "$MAC_LEVEL_PICKER_ID" ask
+omc_run aichat.select.external.agent.maclevel.changed
+check "  and its asking level says what it does not hold Codex to" "1|1" "$(ui_visible "$MAC_LEVEL_CAUTION_ID")|$(cad_has "$(ui_value "$MAC_LEVEL_CAUTION_ID")" 'On this Mac: Codex does not ask before changing files in the project')"
+omc_control "$MAC_LEVEL_PICKER_ID" default
+omc_run aichat.select.external.agent.maclevel.changed
+check "  its own settings say nothing"   "0" "$(ui_visible "$MAC_LEVEL_CAUTION_ID")"
+omc_table_cell "$TABLE_ID" 3 "my-agent --acp"
+omc_table_cell "$TABLE_ID" 4 "custom:1"
+omc_run aichat.select.external.agent.selection.changed
+check "a command of the user's own gets its own settings only" "default" "$(mac_options)"
+omc_control "$PANE_OWNER_ID" "custom:1"
+omc_control "$RUN_IN_PICKER_ID" box:try1
+omc_run aichat.select.external.agent.runin.changed
+check "in a box the row stays, with the box picker in this one's place" "1|0|1" "$(ui_visible "$AUTONOMY_ROW_ID")|$(ui_visible "$MAC_LEVEL_PICKER_ID")|$(ui_visible "$LEVEL_PICKER_ID")"
+omc_control "$RUN_IN_PICKER_ID" mac
+omc_run aichat.select.external.agent.runin.changed
+check "  and this one comes back on this Mac" "1|1|0" "$(ui_visible "$AUTONOMY_ROW_ID")|$(ui_visible "$MAC_LEVEL_PICKER_ID")|$(ui_visible "$LEVEL_PICKER_ID")"
+omc_control "$MAC_LEVEL_PICKER_ID" free
+omc_run aichat.select.external.agent.maclevel.changed
+check "working without asking shows the caution" "1|1" "$(ui_visible "$MAC_LEVEL_CAUTION_ID")|$(cad_has "$(ui_value "$MAC_LEVEL_CAUTION_ID")" 'runs as you, with no sandbox')"
+omc_control "$RUN_IN_PICKER_ID" box:try1
+omc_run aichat.select.external.agent.runin.changed
+check "  a box hides it, as it is about this Mac" "0" "$(ui_visible "$MAC_LEVEL_CAUTION_ID")"
+omc_control "$RUN_IN_PICKER_ID" mac
+omc_run aichat.select.external.agent.runin.changed
+check "  and this Mac shows it again"    "1|1" "$(ui_visible "$MAC_LEVEL_CAUTION_ID")|$(cad_has "$(ui_value "$MAC_LEVEL_CAUTION_ID")" 'runs as you, with no sandbox')"
+omc_control "$MAC_LEVEL_PICKER_ID" ask
+omc_run aichat.select.external.agent.maclevel.changed
+check "  and another level hides it"     "0" "$(ui_visible "$MAC_LEVEL_CAUTION_ID")"
+
+section "the level on this Mac is stored apart from the box level"
+cad_reset
+fake_reset
+cad_call acp_agent_store claude-code-acp "claude-agent-acp"
+cad_call acp_agent_set_level claude-code-acp free
+cad_call acp_agent_set_mac_level claude-code-acp plan
+ui_reset
+omc_run aichat.select.external.agent.init
+check "the stored level, shown"          "plan|1" "$(ui_value "$MAC_LEVEL_PICKER_ID")|$(ui_visible "$MAC_LEVEL_PICKER_ID")"
+check "the box level is its own"         "free|plan" "$(cad_call acp_agent_level claude-code-acp)|$(cad_call acp_agent_mac_level claude-code-acp)"
+check "nothing stored means the agent's own settings" "default" "$(cad_call acp_agent_mac_level codex-acp)"
+cad_call acp_agent_set_mac_level claude-code-acp sometimes
+check "a value that is not a level is not stored" "2|plan" "$?|$(cad_call acp_agent_mac_level claude-code-acp)"
+"$cad_plister" set dict "$cad_settings" /agents/macLevel/claude-code-acp >/dev/null 2>&1
+ui_reset
+omc_run aichat.select.external.agent.init
+check "an unreadable level is shown as such" "damaged" "$(ui_value "$MAC_LEVEL_PICKER_ID")"
+continue_with claude-code-acp "claude-agent-acp" mac free damaged
+check "  and Continue refuses it"        "1|0" "$(cad_has "$(ui_value "$RESULT_TEXT_ID")" 'Agent Autonomy level for this agent on this Mac')|$(chain_asked aichat.chat)"
+
+section "Continue on this Mac stores the level, and asks once before working without asking"
+cad_reset
+fake_reset
+ui_reset
+alerts_reset
+alert_answers_reset
+continue_with claude-code-acp "claude-agent-acp" mac free ask
+check "a level is stored with no question" "ask|0" "$(cad_call acp_agent_mac_level claude-code-acp)|$(alerts_count)"
+alert_answer 0
+continue_with claude-code-acp "claude-agent-acp" mac free free
+check "working without asking asks first" "1" "$(alerts_mention 'runs as you, with no sandbox')"
+check "  Go Back stores nothing"         "ask|0" "$(cad_call acp_agent_mac_level claude-code-acp)|$(chain_asked aichat.mcp.servers)"
+alert_answer 255
+continue_with claude-code-acp "claude-agent-acp" mac free free
+check "  an alert that failed stores nothing either" "ask" "$(cad_call acp_agent_mac_level claude-code-acp)"
+alert_answer 2
+continue_with claude-code-acp "claude-agent-acp" mac free free
+check "  Work Without Asking stores it"  "free|1" "$(cad_call acp_agent_mac_level claude-code-acp)|$(chain_asked aichat.mcp.servers)"
+alerts_reset
+alert_answers_reset
+continue_with claude-code-acp "claude-agent-acp" mac free free
+check "once chosen, it is not asked again" "0|free" "$(alerts_count)|$(cad_call acp_agent_mac_level claude-code-acp)"
+continue_with codex-acp "codex-acp" mac free plan
+check "a level the catalog cannot apply is refused" "1|default" "$(cad_has "$(ui_value "$RESULT_TEXT_ID")" 'does not know how to make this agent only plan on this Mac')|$(cad_call acp_agent_mac_level codex-acp)"
+continue_with codex-acp "codex-acp" box:try1 free default
+check "in a box the level on this Mac is left alone" "box:try1|default" "$(cad_call acp_agent_run_in codex-acp)|$(cad_call acp_agent_mac_level codex-acp)"
+continue_with claude-code-acp "claude-agent-acp" mac free
+check "a picker never painted leaves the stored level" "free" "$(cad_call acp_agent_mac_level claude-code-acp)"
 
 omctest_end

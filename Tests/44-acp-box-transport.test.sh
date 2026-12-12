@@ -129,4 +129,29 @@ check "the command is the user's"        "['opencode', 'acp']" "$(field "$json" 
 check "  with the Mac PATH"              "True" "$(field "$json" '"PATH" in t["env"]')"
 check "  and no box keys"                "0" "$(cad_has "$json" 'sessionConfig')"
 
+section "on this Mac, at a level"
+# mac_transport <level> <agent id> - the transport on this Mac at that level, or the error.
+mac_transport() {
+    "$cad_py" "$SCRIPTS/acp_transport_json.py" /bin/echo external "opencode acp" "$OMCTEST_WORK/x.json" "$OMCTEST_WORK" false \
+        --mac-level "$1" --agent-id "$2" 2>&1
+}
+check "the catalog's levels on this Mac" "ask plan free|ask free|" \
+    "$(catalog mac-levels claude-code-acp | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')|$(catalog mac-levels codex-acp | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')|$(catalog mac-levels gemini)"
+check "a level's limit, as the catalog says it" "1|" "$(cad_has "$(catalog level-limit codex-acp ask)" 'does not ask before changing files')|$(catalog level-limit claude-code-acp ask)"
+json="$(mac_transport default claude-code-acp)"
+check "the agent's own settings add nothing" "0|True" "$(cad_has "$json" 'sessionConfig')|$(field "$json" '"PATH" in t["env"]')"
+json="$(mac_transport free claude-code-acp)"
+check "a mode goes out as the session config" "{'mode': 'bypassPermissions'}" "$(field "$json" 't["sessionConfig"]')"
+check "  with no agent-vm"               "['opencode', 'acp']" "$(field "$json" 't["command"]')"
+json="$(mac_transport plan opencode)"
+check "an env recipe joins the Mac env"  "True|1" "$(field "$json" '"PATH" in t["env"]')|$(cad_has "$json" '"OPENCODE_DISABLE_PROJECT_CONFIG": "1"')"
+json="$(mac_transport plan codex-acp)"
+check "an unavailable level is refused, with no transport" "1|0" "$(cad_has "$json" 'only plan on this Mac')|$(cad_has "$json" '"protocol"')"
+json="$(mac_transport free gemini)"
+check "  and so is a level with no recipe" "1|0" "$(cad_has "$json" 'work without asking on this Mac')|$(cad_has "$json" '"protocol"')"
+json="$(mac_transport free "")"
+check "  and any level for a command of the user's own" "0" "$(cad_has "$json" '"protocol"')"
+json="$(mac_transport sometimes claude-code-acp)"
+check "  and a value that is not a level" "0" "$(cad_has "$json" '"protocol"')"
+
 omctest_end

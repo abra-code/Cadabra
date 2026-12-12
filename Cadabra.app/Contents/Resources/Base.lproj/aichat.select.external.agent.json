@@ -353,21 +353,6 @@
             }
           },
           {
-            "type": "Picker",
-            "id": 34,
-            "properties": {
-              "title": "In the AgentVM box, it",
-              "options": [
-                { "title": "works without asking", "tag": "free" },
-                { "title": "asks before changes", "tag": "ask" },
-                { "title": "only plans", "tag": "plan" }
-              ],
-              "pickerStyle": "menu",
-              "hidden": true,
-              "help": "Working without asking is the default in an AgentVM box: the box keeps the agent away from the rest of this Mac."
-            }
-          },
-          {
             "type": "Button",
             "id": 36,
             "properties": {
@@ -399,6 +384,67 @@
               "buttonStyle": "plain",
               "help": "About AgentVM boxes",
               "actionID": "aichat.agentvm.help"
+            }
+          }
+        ]
+      },
+      {
+        "type": "VStack",
+        "id": 39,
+        "properties": {
+          "alignment": "leading",
+          "spacing": 4,
+          "hidden": true
+        },
+        "children": [
+          {
+            "type": "ZStack",
+            "properties": {
+              "alignment": "leading"
+            },
+            "children": [
+              {
+                "type": "Picker",
+                "id": 33,
+                "properties": {
+                  "title": "Agent Autonomy",
+                  "options": [
+                    { "title": "Agent's own settings", "tag": "default" }
+                  ],
+                  "pickerStyle": "menu",
+                  "help": "How much the agent may do without asking you, on this Mac. Agent's own settings leaves it to the agent. Only the levels Cadabra knows how to give this agent are listed.",
+                  "actionID": "aichat.select.external.agent.maclevel.changed"
+                }
+              },
+              {
+                "type": "Picker",
+                "id": 34,
+                "properties": {
+                  "title": "Agent Autonomy",
+                  "options": [
+                    { "title": "Works without asking", "tag": "free" },
+                    { "title": "Asks before changes", "tag": "ask" },
+                    { "title": "Only plans", "tag": "plan" }
+                  ],
+                  "pickerStyle": "menu",
+                  "hidden": true,
+                  "help": "How much the agent may do without asking you, in its AgentVM box. Working without asking is the default there: the box keeps the agent away from the rest of this Mac."
+                }
+              }
+            ]
+          },
+          {
+            "type": "Text",
+            "id": 35,
+            "properties": {
+              "text": "Works without asking on this Mac: the agent runs as you, with no sandbox. It can change or delete any of your files, run any program and send data anywhere without stopping to ask. An AgentVM box (Runs in) is the safer way to let an agent work unattended.",
+              "foregroundStyle": "orange",
+              "hidden": true,
+              "textSelection": "enabled",
+              "frame": {
+                "maxWidth": "infinity",
+                "alignment": "leading"
+              }
             }
           }
         ]

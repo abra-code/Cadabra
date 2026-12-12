@@ -889,7 +889,7 @@ _mcp_agent_sandbox_args() {
     fi
 }
 
-# aichat_acp_transport_json <agent_bin> <engine> <target> <window_uuid> [use_tools]
+# aichat_acp_transport_json <agent_bin> <engine> <target> <window_uuid> [use_tools] [mac level] [agent id]
 # Generate this window's MCP config, then echo the ACP transport JSON for the Chat
 # element's states["config"].
 #
@@ -914,12 +914,16 @@ _mcp_agent_sandbox_args() {
 # if the bundled Python is somehow absent it falls back to a sed-escaped hand-built chat
 # transport rather than wedging the window. Echoes only the JSON on stdout; any generator
 # diagnostics go to stderr.
+# For engine "external" on this Mac, [mac level] [agent id] (acp_agent_mac_level, the stored
+# agent id) say how much the agent asks; absent means its own settings decide.
 aichat_acp_transport_json() {
     local agent_bin="$1"
     local engine="$2"
     local target="$3"
     local window_uuid="$4"
     local use_tools="${5:-true}"
+    local mac_level="${6:-}"
+    local mac_agent_id="${7:-}"
 
     local python3="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
     local cfg="$(aichat_session_config_dir "$window_uuid")/mcp-config.json"
@@ -990,6 +994,12 @@ EOF
         # The bundled agent's own sandbox: the builder's options for it, one per line, become
         # arguments (the function's own are all in locals by now).
         set --
+        if [ "$engine" = "external" ] && [ -n "$mac_level" ]; then
+            set -- --mac-level "$mac_level"
+            if [ -n "$mac_agent_id" ]; then
+                set -- "$@" --agent-id "$mac_agent_id"
+            fi
+        fi
         if [ "$engine" != "external" ]; then
             _mcp_agent_sandbox_args "$window_uuid" "$agent_bin"
             if [ -n "$mcp_sandbox_args" ]; then

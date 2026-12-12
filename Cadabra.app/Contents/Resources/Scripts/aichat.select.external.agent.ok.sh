@@ -97,6 +97,7 @@ esac
 # reason instead of quietly running on this Mac.
 run_in="${OMC_ACTIONUI_VIEW_32_VALUE:-}"
 level="${OMC_ACTIONUI_VIEW_34_VALUE:-}"
+mac_level="${OMC_ACTIONUI_VIEW_33_VALUE:-}"
 case "$run_in" in
     ''|mac|box:?*|new:?*) ;;
     *)  "$dialog_tool" "$window_uuid" $RESULT_TEXT_ID "Choose where this agent runs: its stored setting could not be read."
@@ -123,7 +124,7 @@ if [ -z "$level" ] && [ "$in_box" = "no" ]; then
 fi
 case "$level" in
     free|ask|plan) ;;
-    *)  "$dialog_tool" "$window_uuid" $RESULT_TEXT_ID "Choose how much this agent asks in the AgentVM box."
+    *)  "$dialog_tool" "$window_uuid" $RESULT_TEXT_ID "Choose an Agent Autonomy level for this agent in the AgentVM box."
         exit 0 ;;
 esac
 if [ "$in_box" = "yes" ]; then
@@ -160,6 +161,50 @@ Name the program as it is installed in the box's image (usually just its name), 
     fi
 fi
 
+# On this Mac, how much it asks. An empty picker (never painted) leaves the stored level alone.
+# "damaged" is a stored value that could not be read; a level the catalog cannot apply to the
+# agent committed (a saved command of the user's own, or one demoted to "custom" above) would
+# start it with its own settings instead. Both are refused here. Working without asking is confirmed once, when it is newly chosen: on this Mac
+# the agent runs as the user, unconfined. Go Back is the default button, and an alert that
+# failed (-1) keeps the window too.
+if [ "$in_box" = "no" ]; then
+    case "$mac_level" in
+        ''|default) ;;
+        ask|plan|free)
+            mac_level_ok=no
+            while IFS= read -r available; do
+                if [ "$available" = "$mac_level" ]; then
+                    mac_level_ok=yes
+                fi
+            done <<LEVELS
+$(agent_mac_levels "$selected_id")
+LEVELS
+            if [ "$mac_level_ok" = "no" ]; then
+                case "$mac_level" in
+                    ask) mac_level_words="ask before changes" ;;
+                    plan) mac_level_words="only plan" ;;
+                    *) mac_level_words="work without asking" ;;
+                esac
+                "$dialog_tool" "$window_uuid" $RESULT_TEXT_ID "Cadabra does not know how to make this agent $mac_level_words on this Mac. Choose another level, or run it in an AgentVM box."
+                exit 0
+            fi ;;
+        *)  "$dialog_tool" "$window_uuid" $RESULT_TEXT_ID "Choose an Agent Autonomy level for this agent on this Mac: its stored setting could not be read."
+            exit 0 ;;
+    esac
+    stored_mac_level="$(acp_agent_mac_level "$selected_id")"
+    if [ "$mac_level" = "free" ] && [ "$stored_mac_level" != "free" ]; then
+        "$alert" --level caution --title "Let this agent work without asking on this Mac?" --ok "Go Back" --other "Work Without Asking" \
+            "On this Mac the agent runs as you, with no sandbox. It will change or delete files, run programs and use the internet without stopping to ask, wherever your account can reach.
+
+An AgentVM box (Runs in) lets an agent work unattended on the project folder only."
+        free_answer=$?
+        if [ "$free_answer" -ne 2 ]; then
+            "$dialog_tool" "$window_uuid" $RESULT_TEXT_ID "Choose another level, or run the agent in an AgentVM box."
+            exit 0
+        fi
+    fi
+fi
+
 # Where it runs is stored BEFORE the agent is switched to, so a write that fails leaves the
 # previous agent configured rather than this one in a place the user did not choose. An agent
 # committed under another id than it was shown as (demoted to "custom" above) with no value in
@@ -184,6 +229,14 @@ if [ "$run_in_status" -ne 0 ]; then
     "$dialog_tool" "$window_uuid" $RESULT_TEXT_ID "Could not save where this agent runs. Check that ~/Library/Application Support/Cadabra is writable."
     exit 0
 fi
+if [ "$in_box" = "no" ] && [ -n "$mac_level" ]; then
+    acp_agent_set_mac_level "$selected_id" "$mac_level"
+    mac_level_status=$?
+    if [ "$mac_level_status" -ne 0 ]; then
+        "$dialog_tool" "$window_uuid" $RESULT_TEXT_ID "Could not save the Agent Autonomy level for this agent on this Mac. Check that ~/Library/Application Support/Cadabra is writable."
+        exit 0
+    fi
+fi
 
 acp_agent_store "$selected_id" "$command_line"
 
@@ -195,7 +248,7 @@ if [ "$(acp_agent_stored_command)" != "$command_line" ]; then
     "$dialog_tool" "$window_uuid" $RESULT_TEXT_ID "Could not save this agent. Check that ~/Library/Application Support/Cadabra is writable."
     exit 0
 fi
-echo "external agent selected: $command_line (id=$selected_id, tools=$use_tools, runs in ${run_in:-its stored place}, level $level)"
+echo "external agent selected: $command_line (id=$selected_id, tools=$use_tools, runs in ${run_in:-its stored place}, level $level, on this Mac ${mac_level:-as stored})"
 
 # Same handoff the model picker uses. The launch queue carries the tools decision, which the
 # transport needs at build time and cannot re-decide afterwards: it selects whether the MCP

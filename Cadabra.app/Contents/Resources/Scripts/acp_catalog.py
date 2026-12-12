@@ -153,6 +153,21 @@ def box_of(data, agent_id):
 LEVEL_WORDS = {"ask": "ask before changes", "plan": "only plan"}
 
 
+# The levels an agent can be held to on this Mac, in the order the picker lists them.
+MAC_LEVELS = ("ask", "plan", "free")
+
+
+def mac_levels(box):
+    """The levels the catalog can apply to this agent on this Mac: those with a recipe that is
+    not marked unavailable. "free" needs one too here: on this Mac the agent's own settings are
+    the default, so working without asking is something the agent must be told."""
+    levels = box.get("levels") if isinstance(box, dict) else None
+    if not isinstance(levels, dict):
+        return []
+    return [name for name in MAC_LEVELS
+            if isinstance(levels.get(name), dict) and not levels[name].get("unavailable")]
+
+
 def box_list(box, which):
     """The box object's allow rules or secret variable names, as clean strings."""
     if which == "allow":
@@ -197,18 +212,18 @@ def main():
     argv = sys.argv[1:]
     known = (argv and (argv[0] in ("rows", "custom")
                        or (argv[0] == "box" and len(argv) >= 2)
-                       or (argv[0] in ("box-keys", "box-login") and len(argv) >= 2)
+                       or (argv[0] in ("box-keys", "box-login", "mac-levels") and len(argv) >= 2)
                        or (argv[0] == "box-list" and len(argv) >= 3 and argv[2] in ("allow", "secrets"))
-                       or (argv[0] == "box-unavailable" and len(argv) >= 3)
+                       or (argv[0] in ("box-unavailable", "level-limit") and len(argv) >= 3)
                        or (argv[0] == "box-mac-path" and len(argv) >= 4)))
     if not known:
         sys.stderr.write("usage: acp_catalog.py rows|custom [<catalog.json>] | box <id> [<catalog.json>]"
                          " | box-list <id> allow|secrets [<catalog.json>]"
-                         " | box-keys|box-login <id> [<catalog.json>]"
-                         " | box-unavailable <id> <level> [<catalog.json>]"
+                         " | box-keys|box-login|mac-levels <id> [<catalog.json>]"
+                         " | box-unavailable|level-limit <id> <level> [<catalog.json>]"
                          " | box-mac-path <id> <home> <command line> [<catalog.json>]\n")
         return 2
-    rest = argv[2:] if argv[0] in ("box", "box-keys", "box-login") else argv[3:] if argv[0] in ("box-list", "box-unavailable") else argv[4:] if argv[0] == "box-mac-path" else argv[1:]
+    rest = argv[2:] if argv[0] in ("box", "box-keys", "box-login", "mac-levels") else argv[3:] if argv[0] in ("box-list", "box-unavailable", "level-limit") else argv[4:] if argv[0] == "box-mac-path" else argv[1:]
     path = rest[0] if rest else default_catalog_path()
     try:
         data = load(path)
@@ -233,6 +248,31 @@ def main():
                       "without asking." % LEVEL_WORDS[argv[2]])
         if isinstance(reason, str) and reason.strip():
             sys.stdout.write(" ".join(reason.split()) + "\n")
+        return 0
+
+    if argv[0] == "level-limit":
+        # What a level does not hold the agent to (Codex's "ask" still changes files in the
+        # project without asking), as the catalog's "limit" says it; nothing when it says none.
+        try:
+            box = box_of(data, argv[1])
+        except Exception as exc:
+            sys.stderr.write("acp_catalog: cannot read %s: %s\n" % (path, exc))
+            return 1
+        levels = box.get("levels") if isinstance(box, dict) else None
+        level = levels.get(argv[2]) if isinstance(levels, dict) else None
+        limit = level.get("limit") if isinstance(level, dict) else None
+        if isinstance(limit, str) and limit.strip():
+            sys.stdout.write(" ".join(limit.split()) + "\n")
+        return 0
+
+    if argv[0] == "mac-levels":
+        try:
+            box = box_of(data, argv[1])
+        except Exception as exc:
+            sys.stderr.write("acp_catalog: cannot read %s: %s\n" % (path, exc))
+            return 1
+        for name in mac_levels(box):
+            sys.stdout.write(name + "\n")
         return 0
 
     if argv[0] == "box-mac-path":

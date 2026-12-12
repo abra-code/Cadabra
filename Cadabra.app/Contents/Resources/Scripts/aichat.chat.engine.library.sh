@@ -605,14 +605,29 @@ Choose one under Tools > External ACP Agent, or pick a local model instead."
 				chat_engine_box_transport "$win" "$external_command" "$stored_agent" "$run_in" "$use_tools"
 				return $?
 			fi
-			CHAT_ENGINE_CONFIG=$(aichat_acp_transport_json "$agent_bin" external "$external_command" "$win" "$use_tools")
+			# How much it asks on this Mac. A value that cannot be read is refused rather than
+			# read as the agent's own settings, which may be freer than the user chose.
+			local mac_level="$(acp_agent_mac_level "$stored_agent")"
+			local mac_recipe="$stored_agent"
+			case "$stored_agent" in
+				custom|custom:*) mac_recipe="" ;;
+			esac
+			case "$mac_level" in
+				default|free|ask|plan)
+					CHAT_ENGINE_CONFIG=$(aichat_acp_transport_json "$agent_bin" external "$external_command" "$win" "$use_tools" "$mac_level" "$mac_recipe") ;;
+				*)
+					CHAT_ENGINE_CONFIG=""
+					echo "external agent: level on this Mac unreadable ($mac_level)" ;;
+			esac
 			if [ -n "$CHAT_ENGINE_CONFIG" ]; then
 				engine_ready=0
 			else
 				engine_ready=1
 				echo "external agent: transport JSON came back empty; refusing to inject"
 				"$alert" --level "stop" --title "$APPLET_NAME" --ok "OK" \
-					"Could not prepare the external agent for this conversation."
+					"Could not prepare the external agent for this conversation.
+
+If it was set to ask before changes, only plan or work without asking, choose that again under Tools > External ACP Agent."
 			fi
 		fi
 	elif [ "$engine" = "foundation" ]; then

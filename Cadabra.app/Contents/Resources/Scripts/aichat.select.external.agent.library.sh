@@ -25,11 +25,17 @@ REMOVE_BUTTON_ID=15
 COMMAND_FIELD_ID=20
 RESULT_TEXT_ID=24
 USE_TOOLS_PICKER_ID=30
-# Where the agent runs (this Mac or an agent-vm box) and, in a box, how much it asks. The row is
-# shown only where boxes can be used.
+# Where the agent runs (this Mac or an agent-vm box). The row is shown only where boxes can be used.
 BOX_ROW_ID=31
 RUN_IN_PICKER_ID=32
+# The Agent Autonomy row under it: how much the agent may do without asking. Two pickers overlap
+# in one place, one per destination, each with its own stored value; only the one for where the
+# agent runs is visible, so the row never moves. The line under them is the caution or limit for
+# the level chosen on this Mac.
+AUTONOMY_ROW_ID=39
 LEVEL_PICKER_ID=34
+MAC_LEVEL_PICKER_ID=33
+MAC_LEVEL_CAUTION_ID=35
 # Keys...: the Keys window for the agent, shown in a box when the catalog names keys or a login.
 KEYS_BUTTON_ID=36
 # Set Up AgentVM...: shown in the Runs in row while there is no box to choose.
@@ -414,17 +420,21 @@ NAMES
 }
 
 # agent_apply_run_in <run-in> [yes|no keys]  ->  the rest of the window follows where the agent
-# runs. In a box, the level picker shows; Use Tools stays available on this Mac and in a macOS
-# box (where Cadabra's servers are copied and the agent starts them), and is off in a Linux one
-# (agent_tools_follow_place). Keys... shows in a box when the agent has keys or a login to offer
+# runs. The Agent Autonomy row shows, with the picker for that place: the box level in a box,
+# the level on this Mac (and its caution, which agent_apply_mac_level sets) on this Mac. Use
+# Tools stays available on this Mac and in a macOS box (where Cadabra's servers are copied and
+# the agent starts them), and is off in a Linux one (agent_tools_follow_place). Keys... shows in a box when the agent has keys or a login to offer
 # (agent_has_keys), and never on this Mac.
 agent_apply_run_in() {
     case "$1" in
         ''|mac)
             "$dialog_tool" "$window_uuid" $LEVEL_PICKER_ID omc_hide
             "$dialog_tool" "$window_uuid" $KEYS_BUTTON_ID omc_hide
+            "$dialog_tool" "$window_uuid" $MAC_LEVEL_PICKER_ID omc_show
             ;;
         *)
+            "$dialog_tool" "$window_uuid" $MAC_LEVEL_PICKER_ID omc_hide
+            "$dialog_tool" "$window_uuid" $MAC_LEVEL_CAUTION_ID omc_hide
             "$dialog_tool" "$window_uuid" $LEVEL_PICKER_ID omc_show
             if [ "${2:-no}" = "yes" ]; then
                 "$dialog_tool" "$window_uuid" $KEYS_BUTTON_ID omc_show
@@ -433,7 +443,106 @@ agent_apply_run_in() {
             fi
             ;;
     esac
+    "$dialog_tool" "$window_uuid" $AUTONOMY_ROW_ID omc_show
     agent_tools_follow_place "$1"
+}
+
+# -- How much it asks on this Mac -----------------------------------------------------------
+# Stored per agent apart from the box level (acp_agent_mac_level), "default" meaning the agent's
+# own settings. Shown while the agent runs on this Mac, with only the levels the catalog can
+# apply to it (acp_catalog.py mac-levels): a saved command of the user's own gets "default" only.
+
+# agent_mac_level_title <level>  ->  the Agent Autonomy picker's words for it on this Mac, the
+# same as the box picker's for the levels both have
+agent_mac_level_title() {
+    case "$1" in
+        default) printf "Agent's own settings\n" ;;
+        free) printf 'Works without asking\n' ;;
+        ask) printf 'Asks before changes\n' ;;
+        plan) printf 'Only plans\n' ;;
+    esac
+}
+
+# agent_mac_levels <agent id>  ->  the levels besides "default" this agent can be held to on this
+# Mac, one per line; nothing for a command of the user's own.
+agent_mac_levels() {
+    case "$1" in
+        ''|custom|custom:*) return 0 ;;
+    esac
+    "$acp_python" "$acp_catalog_py" mac-levels "$1" 2>/dev/null
+}
+
+# agent_prepare_mac_level <agent id>  ->  maclevel_options (the picker's options as JSON) and
+# maclevel_value for agent_paint_run_in. A stored level the catalog can no longer apply stays
+# listed and selected, saying so, and Continue refuses it: showing "Agent's own settings"
+# instead would let Continue quietly store a different level than the one the user chose. A
+# stored value that is not a level is offered as "Setting not readable" (tag "damaged"). The
+# levels are listed in the box picker's order, most freedom first, whatever order the catalog
+# gives them in.
+agent_prepare_mac_level() {
+    maclevel_agent="$1"
+    maclevel_value="$(acp_agent_mac_level "$1")"
+    local levels="$(agent_mac_levels "$1")"
+    local json='[{"title":"'"$(agent_mac_level_title default)"'","tag":"default"}'
+    local found=no level offered line
+    if [ "$maclevel_value" = "default" ]; then
+        found=yes
+    fi
+    for level in free ask plan; do
+        offered=no
+        while IFS= read -r line; do
+            if [ "$line" = "$level" ]; then
+                offered=yes
+            fi
+        done <<LEVELS
+$levels
+LEVELS
+        if [ "$offered" = "no" ]; then
+            continue
+        fi
+        json="$json"',{"title":"'"$(agent_mac_level_title "$level")"'","tag":"'"$level"'"}'
+        if [ "$level" = "$maclevel_value" ]; then
+            found=yes
+        fi
+    done
+    if [ "$found" = "no" ]; then
+        case "$maclevel_value" in
+            ask|plan|free)
+                json="$json"',{"divider":true},{"title":"'"$(agent_mac_level_title "$maclevel_value")"' (not available for this agent)","tag":"'"$maclevel_value"'"}' ;;
+            *)
+                maclevel_value="damaged"
+                json="$json"',{"divider":true},{"title":"Setting not readable","tag":"damaged"}' ;;
+        esac
+    fi
+    maclevel_options="$json]"
+}
+
+# The caution under the picker while "works without asking" is chosen.
+agent_mac_free_caution="Works without asking on this Mac: the agent runs as you, with no sandbox. It can change or delete any of your files, run any program and send data anywhere without stopping to ask. An AgentVM box (Runs in) is the safer way to let an agent work unattended."
+
+# agent_apply_mac_level <level> <agent id>  ->  the line under the picker: the caution while
+# "works without asking" is chosen, what another level does not hold the agent to when the
+# catalog says (Codex asking before changes still changes files in the project without asking),
+# else nothing.
+agent_apply_mac_level() {
+    local note=""
+    case "$1" in
+        free) note="$agent_mac_free_caution" ;;
+        ask|plan)
+            case "$2" in
+                ''|custom|custom:*) ;;
+                *)  note="$("$acp_python" "$acp_catalog_py" level-limit "$2" "$1" 2>/dev/null)"
+                    if [ -n "$note" ]; then
+                        note="On this Mac: $note"
+                    fi ;;
+            esac ;;
+    esac
+    if [ -n "$note" ]; then
+        "$dialog_tool" "$window_uuid" $MAC_LEVEL_CAUTION_ID "$note"
+        "$dialog_tool" "$window_uuid" $MAC_LEVEL_CAUTION_ID omc_show
+    else
+        "$dialog_tool" "$window_uuid" $MAC_LEVEL_CAUTION_ID omc_hide
+    fi
 }
 
 # agent_tools_follow_place <run-in>  ->  Use Tools for that place. Cadabra's MCP servers are
@@ -506,6 +615,9 @@ runin_options=""
 runin_value=""
 runin_level="free"
 runin_keys="no"
+maclevel_options=""
+maclevel_value="default"
+maclevel_agent=""
 runin_boxes=""
 runin_images=""
 runin_linux=""
@@ -590,6 +702,7 @@ agent_forget_places() {
 }
 
 agent_prepare_run_in() {
+    agent_prepare_mac_level "$1"
     runin_options=""
     runin_value=""
     runin_level="free"
@@ -623,8 +736,12 @@ agent_prepare_run_in() {
     runin_keys="$(agent_has_keys "$1")"
 }
 
-# agent_paint_run_in  ->  the Runs in row as agent_prepare_run_in left it. Writes only.
+# agent_paint_run_in  ->  the Runs in row as agent_prepare_run_in left it, and the level on this
+# Mac. Writes only.
 agent_paint_run_in() {
+    "$dialog_tool" "$window_uuid" $MAC_LEVEL_PICKER_ID omc_set_property options "$maclevel_options"
+    "$dialog_tool" "$window_uuid" $MAC_LEVEL_PICKER_ID "$maclevel_value"
+    agent_apply_mac_level "$maclevel_value" "$maclevel_agent"
     if [ -z "$runin_options" ]; then
         "$dialog_tool" "$window_uuid" $BOX_ROW_ID omc_hide
         "$dialog_tool" "$window_uuid" $RUN_IN_PICKER_ID ""
