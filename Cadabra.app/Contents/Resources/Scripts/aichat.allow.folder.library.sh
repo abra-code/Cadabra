@@ -19,6 +19,9 @@
 # Not offered: for tools in an AgentVM box (the box sees one folder of this Mac, its project,
 # fixed when it starts), for an external agent (it starts the servers itself and cannot be
 # asked to restart one), and when this mlx-agent has no reload (SIGHUP would end it).
+#
+# The Auto Mode toggle beside the button (AUTO MODE IN A CHAT WINDOW below) changes the window's
+# tools the same way, through allow_folder_apply, in a box too.
 
 source "$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/aichat.mcp.servers.library.sh"
 
@@ -195,8 +198,15 @@ allow_folder_agent_pid() {
 
 # allow_folder_button <window>  ->  0. Puts the button into the window's model bar when a folder
 # can be allowed for it, and takes it out when not (after a switch to a model without tools,
-# say). Its tooltip lists the folders already allowed for the window.
+# say). Its tooltip lists the folders already allowed for the window. Then the Auto Mode toggle
+# after it (auto_mode_toggle), which has rules of its own.
 allow_folder_button() {
+    _allow_folder_buttons "$1"
+    auto_mode_toggle "$1"
+    return 0
+}
+
+_allow_folder_buttons() {
     "$dialog" "$1" "$allow_folder_button_id" omc_remove_element 2>/dev/null
     "$dialog" "$1" "$allow_packs_button_id" omc_remove_element 2>/dev/null
     allow_folder_applies "$1"
@@ -221,6 +231,46 @@ allow_folder_button() {
     if [ "$_packs" -eq 0 ]; then
         "$dialog" "$1" "$allow_folder_slot_id" omc_insert_element "{\"type\":\"Button\",\"id\":$allow_packs_button_id,\"properties\":{\"title\":\"Allow Packs...\",\"systemImage\":\"shippingbox\",\"buttonStyle\":\"bordered\",\"controlSize\":\"small\",\"padding\":{\"leading\":6},\"help\":\"Choose the sandbox packs, sets of folders for one kind of work, that the tools on this Mac may use. This conversation follows from your next message, and so does every new one.\",\"actionID\":\"aichat.chat.packs\"}}"
     fi
+    return 0
+}
+
+# AUTO MODE IN A CHAT WINDOW: a toggle after the buttons above, for a local model with tools,
+# on this Mac or in a box. On, the window's tools run without asking, but for the tools that
+# could send data out over the network once the conversation holds content from the web
+# (generate_mcp_configs.py --auto-approve). The window starts with the default of Agentic
+# Session Tools (mcp_window_auto_mode); the toggle changes this window only, at once, by the
+# way a folder allowed for the window takes: the config generated again, and SIGHUP to the agent
+# (aichat.chat.auto.mode.sh).
+auto_mode_toggle_id=568
+auto_mode_help="Auto Mode: tools run without asking. Tools that could send data over the network ask again once a web page or search result is in the conversation."
+
+# auto_mode_applies <window>  ->  0 when the window's tools are a local model's, with at least
+# one server, wherever they run, and its mlx-agent reloads them on SIGHUP.
+auto_mode_applies() {
+    if [ -n "$(pb_get "aichatv2_agent_$1")" ]; then
+        return 1
+    fi
+    local _config="$(allow_folder_config "$1")"
+    if [ ! -f "$_config" ]; then
+        return 1
+    fi
+    if [ -z "$(_allow_folder_server_names "$_config")" ]; then
+        return 1
+    fi
+    allow_folder_agent_reloads
+}
+
+# auto_mode_toggle <window>  ->  0. Puts the toggle into the window's model bar, showing the
+# window's setting, when Auto Mode applies to it, and takes it out when not.
+auto_mode_toggle() {
+    "$dialog" "$1" "$auto_mode_toggle_id" omc_remove_element 2>/dev/null
+    auto_mode_applies "$1"
+    local _applies=$?
+    if [ "$_applies" -ne 0 ]; then
+        return 0
+    fi
+    local _on="$(mcp_window_auto_mode "$1")"
+    "$dialog" "$1" "$allow_folder_slot_id" omc_insert_element "{\"type\":\"Toggle\",\"id\":$auto_mode_toggle_id,\"properties\":{\"title\":\"Auto Mode\",\"isOn\":$_on,\"style\":\"checkbox\",\"controlSize\":\"small\",\"padding\":{\"leading\":10},\"help\":\"$auto_mode_help\",\"actionID\":\"aichat.chat.auto.mode\"}}"
     return 0
 }
 
@@ -294,10 +344,29 @@ allow_folder_undo() {
 allow_folder_error=""
 allow_folder_apply() {
     allow_folder_error=""
-    local _config="$(allow_folder_config "$1")"
-    local _next="$(aichat_session_config_dir "$1")/mcp-config.next.json"
+    local _win="$1"
+    local _config="$(allow_folder_config "$_win")"
+    local _next="$(aichat_session_config_dir "$_win")/mcp-config.next.json"
     local _before="$(_allow_folder_server_names "$_config")"
-    generate_stdio_mcp_config "$_next" --window-folders "$(allow_folder_file "$1")" 1>&2
+    # The window's own options, as its tools were first prepared with (mcp_window_config_args):
+    # its folders on this Mac or its box, and Auto Mode. A local model's window: the button and
+    # the toggle are not offered to an external agent.
+    mcp_window_config_args "$_win" local
+    local _args_status=$?
+    if [ "$_args_status" -ne 0 ]; then
+        allow_folder_error="This window's AgentVM box record cannot be read."
+        return 1
+    fi
+    local _arg
+    set --
+    if [ -n "$mcp_window_args" ]; then
+        while IFS= read -r _arg; do
+            set -- "$@" "$_arg"
+        done <<EOF
+$mcp_window_args
+EOF
+    fi
+    generate_stdio_mcp_config "$_next" "$@" 1>&2
     local _after=""
     if [ -f "$_next" ]; then
         _after="$(_allow_folder_server_names "$_next")"
@@ -315,7 +384,7 @@ allow_folder_apply() {
         /bin/rm -f "$_next"
         return 0
     fi
-    local _pid="$(allow_folder_agent_pid "$1")"
+    local _pid="$(allow_folder_agent_pid "$_win")"
     if [ -z "$_pid" ]; then
         /bin/rm -f "$_next"
         allow_folder_error="This window's model is not running."
@@ -324,7 +393,7 @@ allow_folder_apply() {
     # The old config is kept beside until the agent has been told: when the signal cannot be
     # sent, it goes back, so a failure never leaves a config with a folder the user was told
     # was not allowed.
-    local _kept="$(aichat_session_config_dir "$1")/mcp-config.before.json"
+    local _kept="$(aichat_session_config_dir "$_win")/mcp-config.before.json"
     /bin/cp -f "$_config" "$_kept" 2>/dev/null
     local _status=$?
     if [ "$_status" -ne 0 ]; then
@@ -347,7 +416,7 @@ allow_folder_apply() {
         return 2
     fi
     /bin/rm -f "$_kept"
-    echo "allow folder: window $1 config regenerated, SIGHUP to mlx-agent $_pid"
+    echo "allow folder: window $_win config regenerated, SIGHUP to mlx-agent $_pid"
     return 0
 }
 

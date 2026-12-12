@@ -40,6 +40,7 @@ mcp_prefs_write_defaults
 "$dialog" "$window_uuid" $PDF_TOGGLE_ID     true
 "$dialog" "$window_uuid" $PDF_WRITABLE_TOGGLE_ID true
 "$dialog" "$window_uuid" $PROJECT_FIELD_ID  ""
+"$dialog" "$window_uuid" 314 false    # Auto Mode for new windows: off
 
 # Defaults allow network, so the search toggle is interactive again; and
 # the PDF server is on, so its nested editing toggle is interactive too.

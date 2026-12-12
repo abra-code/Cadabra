@@ -89,6 +89,22 @@ case "${OMC_ACTIONUI_VIEW_313_VALUE:-}" in
         echo "snapshot ($snapshot_place): $OMC_ACTIONUI_VIEW_313_VALUE" ;;
 esac
 
+# Auto Mode's default for new chat windows. A toggle with no value (hidden for an agent in a box)
+# keeps the stored default.
+case "${OMC_ACTIONUI_VIEW_314_VALUE:-}" in
+    true|false)
+        if [ -z "$box_agent" ]; then
+            mcp_auto_mode_set_default "$OMC_ACTIONUI_VIEW_314_VALUE"
+            status=$?
+            if [ "$status" -ne 0 ]; then
+                "$alert" --level "stop" --title "$APPLET_NAME" --ok "OK" \
+                    "Could not save the Auto Mode setting. Check that ~/Library/Application Support/Cadabra is writable."
+                exit 0
+            fi
+            echo "auto mode default: $OMC_ACTIONUI_VIEW_314_VALUE"
+        fi ;;
+esac
+
 pb_set "aichatv2_toolsbox_${window_uuid}" ""
 pb_set "aichatv2_toolsboxpane_${window_uuid}" ""
 

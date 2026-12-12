@@ -124,6 +124,25 @@
                 "isOn": false,
                 "style": "checkbox"
               }
+            },
+            {
+              "type": "Toggle",
+              "id": 314,
+              "properties": {
+                "title": "Auto Mode: run a local model's tools without asking",
+                "isOn": false,
+                "style": "checkbox"
+              }
+            },
+            {
+              "type": "Text",
+              "id": 315,
+              "properties": {
+                "text": "For new chat windows; each window has its own Auto Mode toggle. Tools that could send data over the network still ask once a web page or search result is in the conversation.",
+                "foregroundStyle": "secondary",
+                "font": "caption",
+                "padding": { "leading": 22 }
+              }
             }
           ]
         }

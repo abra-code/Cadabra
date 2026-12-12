@@ -299,6 +299,11 @@
       "NAME" : "Cadabra"
     },
     {
+      "COMMAND_ID" : "aichat.chat.auto.mode",
+      "EXECUTION_MODE" : "exe_script_file",
+      "NAME" : "Cadabra"
+    },
+    {
       "COMMAND_ID" : "aichat.history.review",
       "EXECUTION_MODE" : "exe_script_file",
       "NAME" : "Cadabra"

@@ -29,6 +29,9 @@ source "$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/aichat.library.sh"
 #   /servers/local/include-session-tmpdir : bool  (grant the login session $TMPDIR RW)
 #   /servers/local/packs          : array<string>  (ids of the ticked sandbox packs, named
 #                                   sets of folders: sandbox_packs.py; absent == none)
+#   /auto-approve                 : bool  (AUTO MODE for new chat windows of a local model:
+#                                   tools run without asking; absent == false. See
+#                                   mcp_window_auto_mode.)
 #
 # allow-network is a master switch surfaced as the "Allow Network" checkbox. When
 # false, the Web Search & Fetch server is not started and the local (replay) server is
@@ -62,7 +65,9 @@ mcp_prefs_write_defaults() {
     # Remove only what this function owns, then rebuild it.
     "$plister" remove "$mcp_prefs" /servers       >/dev/null 2>&1
     "$plister" remove "$mcp_prefs" /allow-network >/dev/null 2>&1
+    "$plister" remove "$mcp_prefs" /auto-approve  >/dev/null 2>&1
     "$plister" insert "allow-network" bool true "$mcp_prefs" /
+    "$plister" insert "auto-approve" bool false "$mcp_prefs" /
     "$plister" insert "servers" dict "$mcp_prefs" /
     "$plister" insert "time"   dict "$mcp_prefs" /servers
     "$plister" insert "enabled" bool true "$mcp_prefs" /servers/time
@@ -147,6 +152,45 @@ mcp_prefs_init_if_missing() {
 mcp_prefs_get_bool() {
     local val=$("$plister" get value "$mcp_prefs" "/$1" 2>/dev/null)
     case "$val" in true|false) echo "$val" ;; *) echo "true" ;; esac
+}
+
+# AUTO MODE: a local model's tools run without a permission prompt, except that tools which could
+# send data out over the network ask again once the conversation holds content from the web
+# (generate_mcp_configs.py --auto-approve, which says what is held back and why).
+#
+# mcp_auto_mode_default  ->  "true" | "false": the setting new chat windows start with (Agentic
+# Session Tools). Off unless it was turned on: unlike the servers' switches, a missing key is off.
+mcp_auto_mode_default() {
+    local val="$("$plister" get value "$mcp_prefs" /auto-approve 2>/dev/null)"
+    case "$val" in true) echo "true" ;; *) echo "false" ;; esac
+}
+
+# mcp_auto_mode_set_default <true|false>  ->  the status of the write. The key is made when a
+# settings file from before auto mode has none, since plister's set changes only a key that exists.
+mcp_auto_mode_set_default() {
+    case "$1" in true|false) ;; *) return 2 ;; esac
+    local _type
+    _type="$("$plister" get type "$mcp_prefs" /auto-approve 2>/dev/null)"
+    if [ "$_type" = "bool" ]; then
+        "$plister" set bool "$1" "$mcp_prefs" /auto-approve 2>/dev/null
+        return $?
+    fi
+    "$plister" remove "$mcp_prefs" /auto-approve >/dev/null 2>&1
+    "$plister" insert "auto-approve" bool "$1" "$mcp_prefs" / 2>/dev/null
+}
+
+# mcp_window_auto_mode <window_uuid>  ->  "true" | "false": the window's own setting, the Auto
+# Mode toggle in its model bar. A window takes the default the first time it is asked (when its
+# tools are first prepared) and keeps it, so changing the default later changes no open window.
+mcp_window_auto_mode() {
+    local _value="$(pb_get "aichatv2_auto_$1")"
+    case "$_value" in
+        true|false) ;;
+        *)
+            _value="$(mcp_auto_mode_default)"
+            pb_set "aichatv2_auto_$1" "$_value" ;;
+    esac
+    printf '%s\n' "$_value"
 }
 
 # mcp_prefs_get_string <key-path>
@@ -776,6 +820,44 @@ EOF
     return 0
 }
 
+# mcp_window_config_args <window_uuid> <engine>  ->  sets mcp_window_args: generate_mcp_configs.py's
+# options for the window's config, one per line, and (through _mcp_box_config_args) mcp_box_args,
+# mcp_box_project and mcp_box_name. 1 when the window's box record is unusable.
+#   - tools in a box: the box options;
+#   - tools on this Mac: --window-folders with the folders allowed for the window, when it has a
+#     list. Not for an external agent: the folders were allowed for the bundled agent's servers;
+#   - and --auto-approve when the window's Auto Mode is on. Never for an external agent: it applies
+#     its own permissions, and the "readonly" tools choice reads gatedTools to pick its servers.
+# The transport builder and every later regeneration of the config (Allow a Folder..., Allow
+# Packs..., the Auto Mode toggle) use this one list, so none of them drops what another set.
+mcp_window_args=""
+mcp_window_config_args() {
+    mcp_window_args=""
+    _mcp_box_config_args "$1"
+    local _status=$?
+    if [ "$_status" -ne 0 ]; then
+        return 1
+    fi
+    local _nl="
+"
+    if [ -n "$mcp_box_args" ]; then
+        mcp_window_args="$mcp_box_args"
+    elif [ "$2" != "external" ]; then
+        local _folders="$(aichat_session_config_dir "$1")/window-folders.json"
+        if [ -f "$_folders" ]; then
+            mcp_window_args="--window-folders${_nl}$_folders"
+        fi
+    fi
+    if [ "$2" != "external" ] && [ "$(mcp_window_auto_mode "$1")" = "true" ]; then
+        if [ -n "$mcp_window_args" ]; then
+            mcp_window_args="$mcp_window_args${_nl}--auto-approve"
+        else
+            mcp_window_args="--auto-approve"
+        fi
+    fi
+    return 0
+}
+
 # _mcp_agent_sandbox_args <window_uuid> <agent_bin>  ->  sets mcp_sandbox_args: the transport
 # builder's options for mlx-agent's own sandbox, one per line, or nothing when the setting is
 # off ("Run Engine in Sandbox") or this mlx-agent cannot confine itself. Call after
@@ -862,7 +944,7 @@ aichat_acp_transport_json() {
     # was started with, not whatever the settings say now (an in-place switch rebuilds this
     # transport long after the dialog). An unusable record refuses the transport: the caller
     # alerts, rather than the window's tools quietly moving to this Mac.
-    _mcp_box_config_args "$window_uuid"
+    mcp_window_config_args "$window_uuid" "$engine"
     local box_record_status=$?
     if [ "$box_record_status" -ne 0 ]; then
         echo "aichat_acp_transport_json: this window's AgentVM box record is unreadable" 1>&2
@@ -878,29 +960,20 @@ aichat_acp_transport_json() {
             # "readonly" generates the FULL config on purpose: the gatedTools lists inside it
             # are exactly what the builder reads to decide which servers qualify, so filtering
             # here instead would throw away the evidence the filter needs.
-            if [ -n "$mcp_box_args" ]; then
-                # The box options become the generator's arguments, one per line. A here-document
-                # rather than a pipe, so the loop runs in this shell and its `set` stays.
-                local arg
-                set --
+            # The window's options (mcp_window_config_args: the box, or the folders the user
+            # allowed for the window, so an in-place model switch does not take them away; and
+            # Auto Mode) become the generator's arguments, one per line. A here-document rather
+            # than a pipe, so the loop runs in this shell and its `set` stays.
+            local arg
+            set --
+            if [ -n "$mcp_window_args" ]; then
                 while IFS= read -r arg; do
                     set -- "$@" "$arg"
                 done <<EOF
-$mcp_box_args
+$mcp_window_args
 EOF
-                generate_stdio_mcp_config "$cfg" "$@" 1>&2
-            else
-                # Tools on this Mac. A local model's window keeps the folders the user allowed
-                # for it during the conversation (Allow a Folder..., the file beside the config),
-                # so an in-place model switch does not take them away. Not for an external
-                # agent: the folders were allowed for the bundled agent's servers.
-                local window_folders="$(aichat_session_config_dir "$window_uuid")/window-folders.json"
-                if [ "$engine" != "external" ] && [ -f "$window_folders" ]; then
-                    generate_stdio_mcp_config "$cfg" --window-folders "$window_folders" 1>&2
-                else
-                    generate_stdio_mcp_config "$cfg" 1>&2
-                fi
             fi
+            generate_stdio_mcp_config "$cfg" "$@" 1>&2
             ;;
         *)
             # Tools off for this session: no config, and drop a stale one from a previous

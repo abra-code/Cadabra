@@ -12,6 +12,7 @@
 #             --guest-tools DIR --guest-pycache DIR [--client mac|in-box]]
 #            [--window-folders FILE]
 #            [--all-servers]
+#            [--auto-approve]   (with a window's options: AUTO MODE, see the emit step)
 #
 # BOX MODE (--box): the servers run in an agent-vm box while the model stays on this Mac. Each
 # server's command becomes `agent-vm exec --box NAME --project DIR [--read-only] [--env N=V ...]
@@ -125,18 +126,26 @@ _box_parser.add_argument("--guest-pycache", default="")
 _box_parser.add_argument("--client", default="mac", choices=("mac", "in-box"))
 _box_parser.add_argument("--window-folders", default="")
 _box_parser.add_argument("--all-servers", action="store_true")
+_box_parser.add_argument("--auto-approve", action="store_true")
 box = _box_parser.parse_args(_box_words)
+# --auto-approve (AUTO MODE, see the emit step) goes with a window's config, on this Mac or in a
+# box, for mlx-agent: not with the catalog, and not for a client in the box, which applies its
+# own permissions and never reads gatedTools.
+if box.auto_approve and (box.all_servers or box.client == "in-box"):
+    sys.exit("generate_mcp_configs: --auto-approve is for a window's mlx-agent config only")
+_option_words = [word for word in _box_words if word != "--auto-approve"]
 # --window-folders FILE is the one option of a window whose tools run on this Mac, and it
-# comes alone: a box sees one folder of this Mac, its project, fixed when the box starts.
+# comes alone (but for --auto-approve): a box sees one folder of this Mac, its project, fixed
+# when the box starts.
 if box.window_folders:
-    if len(_box_words) != 2:
+    if len(_option_words) != 2:
         sys.exit("generate_mcp_configs: --window-folders cannot be combined with box options")
     if not box.window_folders.startswith("/"):
         sys.exit("generate_mcp_configs: --window-folders must be an absolute path")
 elif box.all_servers:
     if len(_box_words) != 1:
         sys.exit("generate_mcp_configs: --all-servers cannot be combined with other options")
-elif _box_words and not box.box:
+elif _option_words and not box.box:
     sys.exit("generate_mcp_configs: box options need --box")
 if box.box:
     for _name, _value in (("--agent-vm", box.agent_vm), ("--project", box.project),
@@ -742,6 +751,56 @@ def _safe_probe(name):
 with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(server_order))) as pool:
     probed = dict(zip(server_order, pool.map(_safe_probe, server_order)))
 
+# AUTO MODE (--auto-approve): the window's tools run without a permission prompt, since every
+# server here is confined (replay's sandbox or the box, pdfutil's roots, no network for pdf and
+# time). What auto mode does not give up is a person's look at a call that could send data out
+# once the model may be steered by text planted in a web page (prompt injection): telling the
+# model that downloaded text is data, not instructions, lowers the odds but does not stop it.
+# So each server's gated tools split in two:
+#   - tools that cannot reach the network run without asking: the server has no network (pdf,
+#     time, the Local server on this Mac without Allow Network), or the tool declares MCP's
+#     openWorldHint: false (replay's file tools, pdfutil's);
+#   - the rest stay in gatedTools and are listed in gatedOnlyAfterOutsideContent: mlx-agent runs
+#     them without asking until the conversation holds outside content, then asks.
+# Outside content is a result of any of the search server's tools (outsideContentTools). One of
+# them is let through for good: "search", whose query goes to DuckDuckGo and nowhere else, so it
+# cannot carry the project's files to a place of the page's choosing.
+#
+# Not counted as outside content: what the Local server's shell returns. With network it can
+# fetch a page (curl), and that page is then not tracked; counting every command's output would
+# hold the shell back after its first command. The shell itself is held back once outside
+# content arrived, so a page found by search cannot make it send anything unseen.
+#
+# Fail-closed where unsure: a tool without an openWorldHint counts as reaching out, a server
+# not known to be without network counts as having it (the Local server in a box: a kept box
+# can reach hosts of its own rules), and an mlx-agent that does not know
+# gatedOnlyAfterOutsideContent asks for those tools every time.
+AUTO_MODE_NETWORK_FREE = {"pdf", "time"}
+AUTO_MODE_FIXED_DESTINATION = {"search": {"search"}}
+AUTO_MODE_OUTSIDE_CONTENT_SERVERS = {"search"}
+
+def auto_mode_server_reaches_network(name):
+    if name in AUTO_MODE_NETWORK_FREE:
+        return False
+    if name == "local" and not box.box:
+        return bool(allow_network)
+    return True
+
+def auto_mode_held_back(name, tools, gated):
+    """The gated tools that keep asking once outside content is in the conversation."""
+    if not auto_mode_server_reaches_network(name):
+        return []
+    open_world = {tool["name"] for tool in tools
+                  if (tool.get("annotations") or {}).get("openWorldHint") is not False}
+    exempt = AUTO_MODE_FIXED_DESTINATION.get(name, set())
+    return [tool for tool in gated if tool in open_world and tool not in exempt]
+
+def auto_mode_outside_content(name, tools):
+    """The tools whose results bring outside content into the conversation."""
+    if name not in AUTO_MODE_OUTSIDE_CONTENT_SERVERS:
+        return []
+    return list(dict.fromkeys(tool["name"] for tool in tools))
+
 stdio_servers = []
 for name in server_order:
     spec = servers[name]
@@ -764,6 +823,19 @@ for name in server_order:
     gated = list(dict.fromkeys(          # de-duplicated, order preserved
         tool["name"] for tool in tools
         if (tool.get("annotations") or {}).get("readOnlyHint") is not True))
+    # Listed with Auto Mode off too, so mlx-agent counts outside content from the conversation's
+    # first message: turned on later (the window's toggle, a reload), Auto Mode then knows about
+    # a page fetched while every tool still asked. A reload does not count the history again.
+    sources = auto_mode_outside_content(name, tools)
+    if sources:
+        entry["outsideContentTools"] = sources
+    if box.auto_approve:
+        held_back = auto_mode_held_back(name, tools, gated)
+        print(f"  {name}: auto mode, {len(gated) - len(held_back)} of {len(gated)} gated tool(s) "
+              f"run without asking, {len(held_back)} ask once outside content arrives")
+        gated = held_back
+        if held_back:
+            entry["gatedOnlyAfterOutsideContent"] = held_back
     if gated:
         entry["gatedTools"] = gated
     print(f"  {name}: {len(tools)} tool(s), {len(gated)} permission-gated")

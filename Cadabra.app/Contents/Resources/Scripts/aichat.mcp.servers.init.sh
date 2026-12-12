@@ -241,3 +241,12 @@ elif [ "$(pb_get "aichatv2_toolsrunin_${window_uuid}")" = "yes" ]; then
     esac
 fi
 mcp_snapshot_apply "$window_uuid" "$snapshot_place" "$snapshot_read_only" show
+
+# AUTO MODE (314, its caption 315): the default new chat windows of a local model start with.
+# Hidden for an external agent in a box, whose own setting (it works without asking, asks, or
+# only plans) is chosen with the agent.
+"$dialog" "$window_uuid" 314 "$(mcp_auto_mode_default)"
+if [ -n "$box_agent" ]; then
+    "$dialog" "$window_uuid" 314 omc_hide
+    "$dialog" "$window_uuid" 315 omc_hide
+fi
