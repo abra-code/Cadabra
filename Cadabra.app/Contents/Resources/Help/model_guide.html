@@ -64,6 +64,7 @@
   .t-size { background: rgba(10,108,255,.16); color: var(--accent); }
   .t-tune { background: rgba(26,138,60,.16); color: var(--good); }
   .t-quant{ background: rgba(176,106,0,.18); color: var(--warn); }
+  .t-file { background: rgba(110,110,115,.16); color: var(--muted); }
   .anno .leg { font-family: -apple-system, sans-serif; font-size: 12.5px; color: var(--muted); margin-top: 10px; display: block; }
   table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 14px; }
   th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -87,136 +88,194 @@
 <div class="wrap">
 
   <h1>Choosing a Local Model</h1>
-  <p class="lede">Open-source models pack a lot of meaning into a hyphenated file name. This guide explains every part — and what each choice means for quality, speed, memory, and tool-using <em>agentic</em> sessions.</p>
+  <p class="lede">Open models pack a lot of meaning into a hyphenated name. This guide explains each part, and what each choice means for quality, speed, memory and tool-using <em>agentic</em> sessions.</p>
 
   <h2>Reading a model name</h2>
-  <p>A model file name is a stack of tags. For example:</p>
+  <p>A model name is a stack of tags. A GGUF file, which Cadabra runs on llama.cpp:</p>
   <div class="anno">
-    <span class="tok t-size">Qwen2.5</span>-<span class="tok t-size">7B</span>-<span class="tok t-tune">Instruct</span>-<span class="tok t-quant">Q4_K_M</span>.gguf
+    <span class="tok t-size">Qwen4</span>-<span class="tok t-size">35B</span>-<span class="tok t-size">A3B</span>-<span class="tok t-quant">UD</span>-<span class="tok t-quant">IQ4_XS</span>-<span class="tok t-file">00001-of-00002</span>.gguf
     <span class="leg">
-      <b>Qwen2.5</b> family &amp; version · <b>7B</b> = size (7&nbsp;billion parameters) · <b>Instruct</b> = tuned to follow instructions &amp; use tools · <b>Q4_K_M</b> = 4-bit quantization (how much it's compressed) · <b>.gguf</b> = the llama.cpp file format
+      <b>Qwen4</b> family and version, <b>35B</b> total size (35 billion parameters), <b>A3B</b> about 3 billion of them active for each token (a Mixture-of-Experts model), <b>UD</b> Unsloth Dynamic recipe, <b>IQ4_XS</b> 4-bit quantization (how much it is compressed), <b>00001-of-00002</b> part 1 of a model split into two files, <b>.gguf</b> the llama.cpp file format
     </span>
   </div>
-  <p>The three things that matter most are <b>size</b>, <b>tuning</b> (Instruct vs base), and <b>quantization</b>. The rest are modifiers. Each is covered below.</p>
+  <p>An MLX model, which Cadabra runs in-process on Apple's MLX framework, is a folder named the same way:</p>
+  <div class="anno">
+    <span class="tok t-size">gemma-3</span>-<span class="tok t-size">27b</span>-<span class="tok t-tune">it</span>-<span class="tok t-quant">qat</span>-<span class="tok t-quant">4bit</span>
+    <span class="leg">
+      <b>gemma-3</b> family, <b>27b</b> size, <b>it</b> instruction-tuned, <b>qat</b> trained to survive quantization, <b>4bit</b> MLX 4-bit quantization
+    </span>
+  </div>
+  <p>The three things that matter most are <b>size</b>, <b>tuning</b> (Instruct or base) and <b>quantization</b>. The rest are modifiers. Each is covered below.</p>
+  <p><b>Who published it.</b> Hugging Face repositories are named <code>owner/model</code>. The lab that trained a model (Qwen, Google, Meta, Mistral, OpenAI...) often publishes only full-precision weights; others convert them. <code>unsloth</code>, <code>bartowski</code>, <code>mradermacher</code>, <code>lmstudio-community</code> and <code>ggml-org</code> publish GGUF builds, <code>mlx-community</code> publishes MLX builds. Their uploads use the same model, packed differently: compare their files by size and recipe, not by name alone. A name that adds an unfamiliar word (<code>Swift-Qwen4</code>, <code>Hermes</code>, <code>Dolphin</code>) is usually somebody's fine-tune of the base model; read its model card.</p>
 
-  <h2>Parameters — model size (<code>7B</code>, <code>70B</code>, <code>135M</code>)</h2>
-  <p>The <code>B</code> number is how many <b>billion</b> parameters (learned weights) the model has; <code>M</code> means millions. It is the single biggest predictor of how capable — and how heavy — a model is.</p>
+  <h2>Parameters: model size (<code>7B</code>, <code>70B</code>, <code>135M</code>)</h2>
+  <p>The <code>B</code> number is how many <b>billion</b> parameters (learned weights) the model has; <code>M</code> means millions. It is the single biggest predictor of how capable, and how heavy, a model is.</p>
   <ul>
-    <li><b>Bigger</b> → broader knowledge, stronger reasoning, better at long multi-step tasks. Also slower to generate and needs more memory.</li>
-    <li><b>Smaller</b> → fast and light, runs on modest hardware, but weaker reasoning and less reliable at complex instructions and tools.</li>
+    <li><b>Bigger:</b> broader knowledge, stronger reasoning, better at long multi-step tasks. Also slower to generate and needs more memory.</li>
+    <li><b>Smaller:</b> fast and light, runs on modest hardware, but weaker reasoning and less reliable with complex instructions and tools.</li>
   </ul>
-  <p><b>Effective parameters — <code>E2B</code>, <code>E4B</code>.</b> A few models (notably Google's <b>Gemma 3n</b>) quote an <em>effective</em> size: the footprint they actually run at, which is smaller than their raw parameter count thanks to tricks like Per-Layer Embeddings and the MatFormer architecture. An <code>E4B</code> model uses memory roughly like a 4B while drawing on more underlying capacity. (Not to be confused with <code>A4B</code> — see MoE below, where <b>A</b> = <em>active</em> parameters.)</p>
-  <p>Memory needed depends on size <em>and</em> quantization. Rough guide for a 4-bit (Q4) model plus working memory:</p>
+  <p><b>Effective parameters: <code>E2B</code>, <code>E4B</code>.</b> A few models (Google's <b>Gemma 3n</b> and its successors) quote an <em>effective</em> size: the memory they actually run in, smaller than their raw parameter count, because a large per-layer lookup table stays on disk and is read as needed. An <code>E4B</code> model uses memory roughly like a 4B while drawing on more underlying capacity. Not to be confused with <code>A4B</code>, where <b>A</b> means <em>active</em> parameters (see Mixture-of-Experts below).</p>
+  <p>Memory needed depends on size <em>and</em> quantization. Rough guide for a 4-bit model plus working memory:</p>
   <table>
-    <thead><tr><th>Size</th><th>≈ RAM at Q4</th><th>Good for</th></tr></thead>
+    <thead><tr><th>Size</th><th>About this much memory at 4-bit</th><th>Good for</th></tr></thead>
     <tbody>
-      <tr><td><code>1–3B</code></td><td>1–3 GB</td><td>Quick chat, autocomplete, very light tools on any Mac.</td></tr>
-      <tr><td><code>7–9B</code></td><td>5–7 GB</td><td>Everyday assistant; solid tool use. The popular sweet spot.</td></tr>
-      <tr><td><code>13–14B</code></td><td>8–11 GB</td><td>Noticeably smarter; good agentic work on 16&nbsp;GB+ Macs.</td></tr>
-      <tr><td><code>30–34B</code></td><td>18–22 GB</td><td>Strong reasoning; wants 32&nbsp;GB+ unified memory.</td></tr>
+      <tr><td><code>1-3B</code></td><td>1-3 GB</td><td>Quick chat, autocomplete, very light tools on any Mac.</td></tr>
+      <tr><td><code>7-9B</code></td><td>5-7 GB</td><td>Everyday assistant; solid tool use. The popular sweet spot.</td></tr>
+      <tr><td><code>13-14B</code></td><td>8-11 GB</td><td>Noticeably smarter; good agentic work on 16&nbsp;GB+ Macs.</td></tr>
+      <tr><td><code>27-35B</code></td><td>17-22 GB</td><td>Strong reasoning; wants 32&nbsp;GB+ of unified memory.</td></tr>
       <tr><td><code>70B+</code></td><td>40 GB+</td><td>Top quality; needs a high-memory Mac (64&nbsp;GB+).</td></tr>
     </tbody>
   </table>
-  <p class="callout">Rule of thumb: keep the model under ~<b>75% of your Mac's unified memory</b>, leaving room for the OS, the app, and the context window. Cadabra warns you before loading something likely to overflow.</p>
+  <p class="callout">Rule of thumb: keep the model under about <b>75% of your Mac's unified memory</b>, leaving room for macOS, the app and the context window. Cadabra warns you before loading something likely to overflow.</p>
 
-  <h2>Quantization — how compressed it is (<code>Q4_K_M</code>, <code>IQ4_XS</code>, <code>BF16</code>)</h2>
-  <p>Models are trained at 16-bit precision, but each weight can be <b>quantized</b> to fewer bits to shrink the download and memory footprint and run faster. The trade-off is a small loss of accuracy. The leading number is the bits per weight: fewer bits = smaller &amp; faster, more bits = higher fidelity.</p>
+  <h2>Quantization: how compressed it is (<code>Q4_K_M</code>, <code>IQ4_XS</code>, <code>BF16</code>)</h2>
+  <p>Models are trained at 16-bit precision. Each weight can be <b>quantized</b> to fewer bits, which shrinks the download and the memory it needs and makes it generate faster, at the cost of a little accuracy. The number after <code>Q</code> or <code>IQ</code> is roughly the bits per weight: fewer bits means smaller and faster, more bits means closer to the original.</p>
+  <p>The exact figure, <b>bits per weight</b> (bpw), is a little higher than that number, because every small block of weights also stores a scale. It is the best single way to compare two files: a 35B model at 4.25 bpw needs about 35 x 4.25 / 8 = 18.6 GB.</p>
+
+  <h3>The common types</h3>
   <table>
-    <thead><tr><th>Quant</th><th>Bits</th><th>Quality</th><th>Use when…</th></tr></thead>
+    <thead><tr><th>Type</th><th>About bpw</th><th>Quality</th><th>Use when...</th></tr></thead>
     <tbody>
-      <tr><td><code>Q8_0</code></td><td>8</td><td class="good">Near-lossless</td><td>You have memory to spare and want maximum fidelity.</td></tr>
-      <tr><td><code>Q6_K</code></td><td>6</td><td class="good">Near-full</td><td>High quality with a useful size saving.</td></tr>
-      <tr><td><code>Q5_K_M</code></td><td>5</td><td class="good">High</td><td>A step up from Q4 when you can afford it.</td></tr>
-      <tr><td><code>Q4_K_M</code></td><td>4</td><td class="good">Recommended</td><td><b>The default choice</b> — small, fast, little visible loss.</td></tr>
-      <tr><td><code>Q3_K_M</code></td><td>3</td><td class="warn">Lower</td><td>Memory is tight; quality &amp; tool reliability start to slip.</td></tr>
-      <tr><td><code>Q2_K</code> / <code>IQ2</code></td><td>2</td><td class="bad">Low</td><td>Last resort to fit a big model in little RAM.</td></tr>
+      <tr><td><code>Q8_0</code></td><td>8.5</td><td class="good">Near-lossless</td><td>You have memory to spare and want maximum fidelity. Often used as the reference other quants are measured against.</td></tr>
+      <tr><td><code>Q6_K</code></td><td>6.6</td><td class="good">Near-full</td><td>High quality with a useful size saving.</td></tr>
+      <tr><td><code>Q5_K_M</code></td><td>5.7</td><td class="good">High</td><td>A step up from 4-bit when you can afford it.</td></tr>
+      <tr><td><code>Q4_K_M</code></td><td>4.9</td><td class="good">Recommended</td><td><b>The usual default</b>: small, fast, little visible loss.</td></tr>
+      <tr><td><code>IQ4_NL</code></td><td>4.5</td><td class="good">Recommended</td><td>4-bit with uneven (non-linear) levels; close to Q4_K_M in a smaller file.</td></tr>
+      <tr><td><code>IQ4_XS</code></td><td>4.25</td><td class="good">Recommended</td><td>The same levels as IQ4_NL packed tighter, about 5% smaller, nearly the same quality. A good pick when Q4_K_M does not quite fit.</td></tr>
+      <tr><td><code>Q3_K_M</code>, <code>IQ3_M</code>, <code>IQ3_S</code></td><td>3.4-3.9</td><td class="warn">Lower</td><td>Memory is tight; quality and tool reliability start to slip.</td></tr>
+      <tr><td><code>IQ3_XXS</code></td><td>3.06</td><td class="warn">Lower</td><td>The smallest 3-bit; fits a larger model in less memory.</td></tr>
+      <tr><td><code>Q2_K</code>, <code>IQ2_M</code> ... <code>IQ2_XXS</code></td><td>2.06-3.0</td><td class="bad">Low</td><td>Last resort to fit a big model in little memory. Larger models survive this better than small ones.</td></tr>
+      <tr><td><code>IQ1_M</code>, <code>IQ1_S</code></td><td>1.56-1.75</td><td class="bad">Very low</td><td>Experiments only, or the very largest models.</td></tr>
     </tbody>
   </table>
 
-  <h3>The letters after the number</h3>
+  <h3>The type families</h3>
   <ul>
-    <li><b><code>_K</code> — k-quant.</b> A smarter scheme that spends bits where they matter most. Better quality than the old <code>Q4_0</code>-style "legacy" quants of the same size. Prefer k-quants.</li>
-    <li><b><code>_S</code> / <code>_M</code> / <code>_L</code> / <code>_XL</code> — size variant.</b> Within one bit level, Small → Medium → Large → eXtra-Large trade a little more memory for a little more quality. <code>_M</code> is the usual balanced pick.</li>
-    <li><b><code>IQ…</code> — i-quant (importance quant).</b> Uses a calibration dataset to preserve the most important weights, fitting more quality into very low bit-widths (great for squeezing big models in). Occasionally a touch slower on some hardware. <code>XS</code>/<code>XXS</code> are the extra-small variants.</li>
-    <li><b><code>UD…</code> — Unsloth Dynamic.</b> Unsloth's dynamic quantization keeps important layers at higher precision and compresses the rest harder, so it beats a standard quant of the same size — most noticeably at low bit-widths (e.g. <code>UD-Q4_K_XL</code>, <code>UD-IQ2_M</code>). A great way to run a larger model in less memory.</li>
+    <li><b>Legacy quants: <code>Q4_0</code>, <code>Q4_1</code>, <code>Q5_0</code>, <code>Q8_0</code>.</b> Each block of 32 weights shares one scale (<code>_1</code> adds an offset). Simple and fast. <code>Q8_0</code> is still the standard near-lossless choice; <code>Q4_0</code> survives mainly for QAT models (below), which were trained for it.</li>
+    <li><b>K-quants: <code>Q2_K</code> to <code>Q6_K</code>.</b> Blocks of 256 weights with a finer scale for each group of 16 or 32 inside. Better quality than legacy quants of the same size, and the long-standing all-rounders.</li>
+    <li><b>I-quants: <code>IQ1</code>, <code>IQ2</code>, <code>IQ3</code>.</b> Instead of storing each weight separately, they store small groups of weights as an entry in a fixed table of patterns (a codebook). That keeps the most quality at 1-3 bits. They need an importance matrix (below) to work well.</li>
+    <li><b><code>IQ4_NL</code> and <code>IQ4_XS</code>: non-linear 4-bit.</b> <code>NL</code> stands for <b>non-linear</b>. An ordinary 4-bit quant spaces its 16 levels evenly; these space them unevenly, with more levels near zero, where most weights are, and fewer at the rare extremes. That fits the real spread of the weights better. <code>IQ4_NL</code> gives each block of 32 weights its own scale (4.5 bpw). <code>IQ4_XS</code> uses the same 16 levels in blocks of 256 that share one main scale, with a small 6-bit scale for each 32 inside (4.25 bpw): slightly smaller, nearly the same quality. llama.cpp also often uses <code>IQ4_NL</code> for tensors whose rows cannot be cut into blocks of 256, so you will see it inside other files too.</li>
+    <li><b>Float formats: <code>MXFP4</code>, <code>NVFP4</code>.</b> 4-bit floating-point numbers with a shared scale per small block (32 weights for MXFP4, 16 for NVFP4). Best when the model was <em>trained or released</em> in that format, as OpenAI's gpt-oss was in MXFP4; there it is the original, not a compressed copy. <code>MXFP4_MOE</code> means only the expert layers use it. Converting an ordinary model to MXFP4 is usually no better than a 4-bit K-quant or I-quant. NVFP4 is mostly seen in GPU-server and MLX builds.</li>
+    <li><b>Ternary: <code>TQ1_0</code>, <code>TQ2_0</code>.</b> Weights of only -1, 0 or +1. Useful only for models <em>trained</em> that way (BitNet-style models); applied to an ordinary model, they destroy it. Unsloth's <code>UD-TQ1_0</code> files are the exception in name only: inside they are a 1-bit Unsloth Dynamic mix (mostly <code>IQ1_S</code>) with no ternary weights.</li>
   </ul>
 
-  <h3>Full precision (<code>F16</code>, <code>BF16</code>, <code>F32</code>)</h3>
-  <p><code>F16</code> and <code>BF16</code> are the original 16-bit weights: top quality, but roughly <b>2× the memory and slower</b> than 8-bit and ~4× the memory of a 4-bit quant. <code>F32</code> is full 32-bit — maximum quality, very large, almost never needed for chat. For everyday local use a Q-quant is far lighter for nearly the same quality.</p>
+  <h3>The letters after the type: recipes, not formats</h3>
+  <p>A GGUF file does not use one type throughout. Sensitive tensors (attention, the output layer) usually get more bits than the bulk of the weights, and the name gives the main type. The suffix says how generous that mix is:</p>
+  <ul>
+    <li><b><code>_S</code> / <code>_M</code> / <code>_L</code> / <code>_XL</code>:</b> within one bit level, Small, Medium, Large, eXtra-Large keep more tensors at higher precision, for a little more memory and quality. <code>_M</code> is the usual balanced pick.</li>
+    <li><b><code>XS</code> / <code>XXS</code> on I-quants:</b> extra small and extra-extra small: the tightest packing at that bit level.</li>
+    <li><b><code>_XL</code> in <code>UD-Q4_K_XL</code></b> and labels such as <code>Q2_K_XL</code> are the uploader's names for their own mixes, not llama.cpp types. Judge them by file size.</li>
+  </ul>
 
-  <h3>Newer float formats (<code>MXFP4</code>)</h3>
-  <p><code>MXFP4</code> is a 4-bit <em>floating-point</em> "microscaling" format — a shared scale per small block of weights. It's as compact as a 4-bit integer quant but often preserves quality better, and it's increasingly used on large MoE models: <code>MXFP4_MOE</code> means the expert layers are stored this way. Treat it as a strong 4-bit option. (<code>NVFP4</code> is a similar NVIDIA variant.)</p>
+  <h3>Calibration and recipes from the uploader</h3>
+  <ul>
+    <li><b>Importance matrix (<code>imatrix</code>, <code>i1</code>, <code>imat</code>).</b> Before quantizing, the uploader runs sample text through the model to learn which weights matter most, then rounds those more carefully. It works with the K-quants, I-quants and 4- and 5-bit legacy types (not <code>Q8_0</code> or the float and ternary types), matters most below 4 bits, and is required for the low I-quants. mradermacher marks calibrated files <code>i1</code>; bartowski and Unsloth calibrate all of theirs and note it on the model card.</li>
+    <li><b><code>UD</code>: Unsloth Dynamic.</b> Unsloth measures how much each layer suffers and picks a type per tensor, keeping the sensitive ones at higher precision. It beats a plain, uncalibrated quant of the same size, most of all at 2-3 bits (<code>UD-Q4_K_XL</code>, <code>UD-IQ3_S</code>, <code>UD-IQ2_M</code>).</li>
+    <li><b><code>GSQ-RCO</code></b> (from IST Austria's DAS Lab). <b>GSQ</b>, Gumbel-Softmax Quantization, tunes, by numerical optimization, which level each weight rounds to and each block's scale, instead of simply rounding to the nearest level. <b>RCO</b>, Riemannian Constrained Optimization, then picks a type for every tensor so the whole file hits an exact size. The files use standard GGUF types.</li>
+    <li><b><code>QAT</code>: quantization-aware training.</b> The lab trained the model to be quantized, usually to 4 bits, so its 4-bit build (often <code>Q4_0</code>) loses far less than an ordinary 4-bit quant. Prefer a QAT build when one exists.</li>
+  </ul>
+  <p class="callout"><b>Compare by size, not by name.</b> Recipes from different uploaders at the same file size usually land on the same quality curve. On Qwen4-35B-A3B, Unsloth's UD quants and the GSQ-RCO quants matched each other size for size; neither gave more quality per gigabyte. Pick the largest file that fits comfortably, then prefer a calibrated or dynamic recipe at that size.</p>
+
+  <h3>How quality is measured</h3>
+  <p>Model cards often list two numbers against the full-precision model: <b>perplexity</b> (PPL; lower is better, and only comparable within one model) and <b>KL divergence</b> (KLD), how far the quantized model's next-word probabilities drift from the original. A KLD of a few hundredths is hard to notice in chat; around 0.1 and above, answers start to differ visibly. For example, measured on Qwen4-35B-A3B against an 8-bit copy: UD-IQ4_NL 0.027, UD-IQ3_S 0.040.</p>
+
+  <h3>Speed on Apple Silicon</h3>
+  <p>Generating each token means reading the active weights from memory, so generation speed follows <b>bytes read per token</b>: a smaller file is faster, and a Mixture-of-Experts model reads only its active part. I-quants take slightly more work to unpack, which is rarely visible on the GPU. Reading the prompt (prefill) is limited by compute instead, and depends less on the quant.</p>
+
+  <h3>Full precision (<code>F16</code>, <code>BF16</code>, <code>F32</code>)</h3>
+  <p><code>F16</code> and <code>BF16</code> are the original 16-bit weights: top quality, but roughly <b>twice the memory of 8-bit</b> and four times that of a 4-bit quant, and slower. <code>F32</code> is full 32-bit, almost never needed for chat. For everyday local use a quantized build is far lighter for nearly the same quality.</p>
+
+  <h2>MLX names (<code>4bit</code>, <code>8bit</code>, <code>DWQ</code>, <code>mxfp4</code>)</h2>
+  <p>MLX is Apple's machine-learning framework for Apple Silicon. Cadabra loads MLX models in-process (shown as "MLX (in-process)") and GGUF files through llama.cpp. The two are separate formats of the same models; an MLX build can be faster on some Macs. MLX folder names use their own tags:</p>
+  <ul>
+    <li><b><code>4bit</code>, <code>6bit</code>, <code>8bit</code>:</b> evenly spaced levels with a scale and offset per group of weights (usually 64), so <code>4bit</code> is about 4.5 bpw. Plain rounding, no calibration: roughly comparable to a GGUF legacy quant of the same bits.</li>
+    <li><b><code>DWQ</code>: distilled weight quantization.</b> A low-bit build further tuned to match the full model's outputs. Better than a plain <code>4bit</code> of the same size.</li>
+    <li><b><code>mixed_3_6</code>, <code>mixed_4_6</code></b> (also written <code>mixed-3-6bit</code>): mixed precision; most layers at the lower number, sensitive ones at the higher.</li>
+    <li><b><code>mxfp4</code>, <code>nvfp4</code>, <code>mxfp8</code>:</b> the float formats described above; <code>mxfp8</code> is the 8-bit version, near-lossless.</li>
+    <li><b><code>bf16</code>:</b> full precision.</li>
+  </ul>
+
+  <h2>Files bigger than the memory they need</h2>
+  <ul>
+    <li><b>Split files (<code>-00001-of-00002</code>).</b> A large GGUF can be cut into numbered parts. All parts must sit in the same folder; Cadabra downloads them together and loads the model from the first.</li>
+    <li><b>On-disk lookup tables.</b> Some newer architectures (Qwen4, Gemma 4 and others) carry a very large per-layer table that llama.cpp reads from disk only as needed, instead of loading it. In Qwen4 GGUFs it is the second split file, often 10 GB or more. Such a model needs much less memory than its download: Qwen4-35B-A3B UD-IQ4_XS is 32 GB on disk but needs about 21 GB of memory. Cadabra counts only the part that is loaded when it checks whether a model fits.</li>
+  </ul>
 
   <h2>Instruct vs. base (<code>Instruct</code>, <code>Chat</code>, <code>-it</code>, <code>base</code>)</h2>
   <p>This is easy to overlook but critical.</p>
   <ul>
-    <li><b>Instruct / Chat / <code>-it</code>:</b> fine-tuned to follow instructions, hold a conversation, and call tools. <b>This is what you want</b> for chat and agentic use.</li>
-    <li><b>base / <code>pt</code> (pre-trained):</b> only continues text. It won't reliably follow prompts or use tools. Use only for fine-tuning or text completion.</li>
+    <li><b>Instruct / Chat / <code>-it</code>:</b> fine-tuned to follow instructions, hold a conversation and call tools. <b>This is what you want</b> for chat and agentic use.</li>
+    <li><b>base / <code>pt</code> (pre-trained):</b> only continues text. It won't reliably follow prompts or use tools. Use it only for fine-tuning or text completion.</li>
+    <li><b><code>Thinking</code> / <code>Instruct</code> pairs</b> (<code>-Thinking-2507</code>, <code>-Instruct-2507</code>): one release tuned two ways, with and without a reasoning phase. Both are chat models. A trailing date or number such as <code>2507</code> marks the release (July 2025).</li>
   </ul>
 
-  <h2>Context window (<code>4k</code>, <code>32k</code>, <code>128k</code>)</h2>
-  <p>The context window is the maximum prompt + conversation history (in tokens) the model can consider at once. A larger window handles long documents and long agentic tool transcripts — but the key/value cache grows with context length, using <b>more memory</b> and slowing very long sessions. Pick more context only if you need it.</p>
+  <h2>Context window (<code>32k</code>, <code>128k</code>, <code>1M</code>)</h2>
+  <p>The context window is the maximum prompt plus conversation history (in tokens) the model can consider at once. A larger window handles long documents and long agentic tool transcripts, but the key/value cache grows with context length, using <b>more memory</b> and slowing very long sessions. Models with linear-attention layers (Qwen3-Next, Qwen4 and similar hybrids) keep that cache in only some layers, so long context costs them far less memory.</p>
 
   <h2>Dense vs. Mixture-of-Experts (<code>A3B</code>, <code>A4B</code>, <code>8x7B</code>)</h2>
   <p>There are two ways to build a model of a given size, and the name tells you which:</p>
   <ul>
-    <li><b>Dense</b> (no <code>A…</code> suffix): every parameter runs for every token. Smartest <em>per parameter</em> — best for deep reasoning and the most reliable on complex, nested tool calls — but slower and heavier.</li>
-    <li><b>Mixture-of-Experts (MoE)</b> (<code>A4B</code>, <code>8x7B</code>): split into many "expert" sub-networks; a router picks just a few to run per token. The <code>A4B</code> suffix is the <b>active</b> billions — e.g. <code>26B-A4B</code> means 26B total but only 4B active per token. So it generates several times faster while keeping the broad knowledge of the full model.</li>
+    <li><b>Dense</b> (no <code>A...</code> suffix): every parameter runs for every token. Smartest <em>per parameter</em>, best for deep reasoning and the most consistent on complex, nested tool calls, but slower and heavier.</li>
+    <li><b>Mixture-of-Experts (MoE)</b> (<code>A3B</code>, <code>8x7B</code>): split into many "expert" sub-networks; a router picks just a few for each token. The <code>A</code> number is the <b>active</b> billions: <code>35B-A3B</code> means 35B in total but only about 3B used per token. So it generates several times faster while keeping the broad knowledge of the full model.</li>
   </ul>
-  <p>The catch: <b>all</b> experts must be loaded, so an MoE uses memory like its <em>total</em> size, not its active size. Many MoEs also keep one small <em>shared expert</em> always active for general knowledge, while the routed experts specialise.</p>
+  <p>The catch: <b>all</b> experts must be loaded, so an MoE uses memory like its <em>total</em> size, not its active size. Many MoEs also keep a small <em>shared expert</em> active for every token, while the routed experts specialize.</p>
   <table>
-    <thead><tr><th></th><th>Dense (e.g. 27B)</th><th>MoE (e.g. 30B-A3B)</th></tr></thead>
+    <thead><tr><th></th><th>Dense (e.g. 27B)</th><th>MoE (e.g. 35B-A3B)</th></tr></thead>
     <tbody>
       <tr><td>Speed</td><td>Slower</td><td class="good">Much faster</td></tr>
       <tr><td>Reasoning per token</td><td class="good">Higher</td><td>Slightly lower</td></tr>
-      <tr><td>Memory</td><td>≈ its size</td><td>≈ total size (holds all experts)</td></tr>
-      <tr><td>Best for</td><td>Deep coding &amp; analysis</td><td>Fast interactive tool loops</td></tr>
+      <tr><td>Memory</td><td>About its size</td><td>About its total size (holds all experts)</td></tr>
+      <tr><td>Best for</td><td>Deep coding and analysis</td><td>Fast interactive tool loops</td></tr>
     </tbody>
   </table>
 
   <h2>Reasoning models (<code>R1</code>, <code>QwQ</code>, <code>Thinking</code>)</h2>
-  <p>These generate an explicit chain-of-thought before the final answer. They're markedly better at maths, coding, and multi-step planning — but slower and more verbose because they "think" in tokens first. Budget more time and context for them.</p>
+  <p>These write out their reasoning before the final answer. They are markedly better at math, coding and multi-step planning, but slower, because the thinking is generated token by token first. Many recent models think by default and accept a <b>reasoning effort</b> level (for example low, medium or high); lower effort answers sooner.</p>
+  <p>Thinking length matters as much as speed: at 30 tokens per second, 6,000 tokens of thinking take over three minutes. A fine-tune that claims "fewer thinking tokens" generates at the same speed per token but finishes sooner, if its accuracy holds up. Check such claims against an independent test.</p>
+
+  <h2>Faster generation: multi-token prediction (MTP)</h2>
+  <p>Some models ship a small extra head that guesses the next few tokens, which the main model then checks in one step (speculative decoding). Accepted guesses come almost for free, so generation runs faster with no loss of quality; on Qwen4-35B-A3B about 25% faster. The model name rarely says so. Cadabra checks the file and turns MTP on by itself when the head is there.</p>
 
   <h2>Other modifiers</h2>
   <ul>
-    <li><b><code>Distill</code>:</b> a smaller model trained to imitate a larger "teacher" — much of the quality at a fraction of the size and speed cost.</li>
-    <li><b><code>VL</code> / <code>Vision</code>:</b> multimodal — also accepts images. Needs a companion projector (<code>mmproj</code>) file and extra memory; unnecessary for text-only chat.</li>
-    <li><b><code>Coder</code> / <code>Math</code>:</b> specialised for code or mathematics — great in that domain (and for coding agents), sometimes weaker at open-ended chat.</li>
-    <li><b><code>mini</code> / <code>small</code> / <code>medium</code> / <code>large</code>:</b> a vendor's relative size tier, <em>not</em> an exact parameter count. Check the explicit <code>nB</code> number for true size.</li>
-    <li><b><code>Uncensored</code> / <code>Abliterated</code>:</b> safety alignment reduced or removed, so it refuses far less. Behaviour can be less predictable; use responsibly.</li>
-    <li><b><code>v0.2</code>, <code>v1.6</code>:</b> the release/version — higher is usually newer and improved.</li>
+    <li><b><code>Distill</code>:</b> a smaller model trained to imitate a larger "teacher": much of the quality at a fraction of the size.</li>
+    <li><b><code>VL</code> / <code>Vision</code>:</b> multimodal; also accepts images. Needs a companion projector (<code>mmproj</code>) file and extra memory; unnecessary for text-only chat.</li>
+    <li><b><code>Omni</code>:</b> takes images and audio, sometimes speaks; in a text chat it works like any other model.</li>
+    <li><b><code>Coder</code> / <code>Math</code>:</b> specialized for code or mathematics; great in that domain (and for coding agents), sometimes weaker at open-ended chat.</li>
+    <li><b><code>Embedding</code> / <code>Reranker</code>:</b> not chat models; they turn text into numbers for search. They cannot hold a conversation.</li>
+    <li><b><code>mini</code> / <code>small</code> / <code>medium</code> / <code>large</code>:</b> a vendor's relative size tier, <em>not</em> an exact parameter count. Check the explicit <code>nB</code> number for the true size.</li>
+    <li><b><code>Uncensored</code> / <code>Abliterated</code> / <code>Heretic</code>:</b> safety tuning reduced or removed, so it refuses far less. Behavior can be less predictable, and quality sometimes drops a little.</li>
+    <li><b><code>v0.2</code>, <code>v1.6</code>:</b> the release or version; higher is usually newer and improved.</li>
   </ul>
 
   <h2>What matters for agentic sessions (models using tools)</h2>
-  <p>When a model drives tools — reading files, running MCP servers, calling functions — it must repeatedly produce well-formed tool calls and reason over the results. That puts weight on different features:</p>
-  <p>A tool call is structured output (usually JSON). One missing comma or hallucinated path and the agent loop breaks — so <b>reliability and formatting matter as much as raw intelligence</b>.</p>
+  <p>When a model drives tools (reading files, running MCP servers, calling functions) it must repeatedly produce well-formed tool calls and reason over the results. A tool call is structured output, usually JSON: one missing comma or invented path and the agent loop breaks, so <b>reliability and formatting matter as much as raw intelligence</b>.</p>
   <div class="callout tools">
     <ul>
-      <li><b>Instruct-tuned is mandatory.</b> Base models can't reliably emit tool calls. Look for <code>Instruct</code>/<code>Chat</code>. In Cadabra the model list shows <span class="pill">Tools: Supported</span> when a model advertises a tool-calling chat template.</li>
-      <li><b>Size and reasoning help most.</b> Multi-step plans, recovering from tool errors, and deciding <em>when</em> to call a tool improve sharply from ~7–8B upward, and again with reasoning models. Tiny models often loop or mis-call tools.</li>
-      <li><b>Dense vs. MoE.</b> Dense models tend to be the most consistent on complex, deeply-nested tool calls. MoEs are much faster through long tool loops and keep broad knowledge — a well-trained agent/coder MoE is excellent, though a very low active-parameter count can occasionally make the hardest calls less reliable. Either works; favour a dense model for the trickiest tool schemas, an MoE for speed.</li>
-      <li><b>Don't over-compress.</b> Very low bit-widths (Q2–Q3) degrade the structured-output reliability tool calls depend on. <b>Q4_K_M or higher</b> is a good floor for agentic work; an Unsloth <code>UD</code> quant is a strong choice when memory is tight.</li>
-      <li><b>Prefer recent generations.</b> Newer model families are increasingly tuned <em>for</em> agentic use — stricter tool-call formatting and better cross-file/repository reasoning — so a newer version often "breaks the loop" far less than an older one of the same size.</li>
-      <li><b>Give it enough context, but mind memory.</b> Tool transcripts (file contents, command output) fill the window fast, so prefer a larger context window — but the KV-cache grows with it. If the model + context overflows unified memory, macOS swaps to disk and speed collapses to a crawl. Keep the total under ~75% of RAM.</li>
+      <li><b>Instruct-tuned is mandatory.</b> Base models can't reliably emit tool calls. Look for <code>Instruct</code>/<code>Chat</code>/<code>-it</code>. In Cadabra the model list shows <span class="pill">Tools: Supported</span> when a model advertises a tool-calling chat template.</li>
+      <li><b>Size and reasoning help most.</b> Multi-step plans, recovering from tool errors and deciding <em>when</em> to call a tool improve sharply from about 7-8B upward, and again with reasoning models. Tiny models often loop or call tools wrongly.</li>
+      <li><b>Dense vs. MoE.</b> Dense models tend to be the most consistent on complex, deeply nested tool calls. MoEs are much faster through long tool loops and keep broad knowledge; a well-trained agent or coder MoE is excellent, though a very small active count can make the hardest calls less reliable. Favor a dense model for the trickiest tool schemas, an MoE for speed.</li>
+      <li><b>Don't over-compress.</b> Very low bit levels (2-3 bits) degrade the structured output tool calls depend on. About <b>4.25 bpw or more</b> (<code>IQ4_XS</code>, <code>Q4_K_M</code>, <code>UD-Q4_K_XL</code> or higher) is a good floor for agentic work; a <code>UD</code> or other calibrated 3-bit quant is the best compromise when memory is tight.</li>
+      <li><b>Prefer recent generations.</b> Newer model families are increasingly tuned <em>for</em> agentic use, with stricter tool-call formatting and better reasoning across files, so a newer version often breaks the loop far less than an older one of the same size.</li>
+      <li><b>Give it enough context, but mind memory.</b> Tool transcripts (file contents, command output) fill the window fast, so prefer a larger context window, but the key/value cache grows with it. If model plus context overflows unified memory, macOS swaps to disk and speed collapses. Keep the total under about 75% of memory.</li>
     </ul>
   </div>
-  <p class="callout">On Apple Silicon, Cadabra runs GGUF models on Metal. Some models also ship <b>MLX</b> builds tuned for Apple's unified memory that can be faster - but those are a different format that this app doesn't load.</p>
 
   <h2>Quick recipes</h2>
   <table>
-    <thead><tr><th>You want…</th><th>Try</th></tr></thead>
+    <thead><tr><th>You want...</th><th>Try</th></tr></thead>
     <tbody>
-      <tr><td>A reliable everyday assistant</td><td>A <code>7–14B</code> <code>Instruct</code> model at <code>Q4_K_M</code>.</td></tr>
-      <tr><td>The best you can run with tools</td><td>The largest <code>Instruct</code> model that fits at <code>Q4_K_M</code>+ (or an <code>MoE</code>); favour reasoning variants for hard tasks.</td></tr>
-      <tr><td>Agentic coding on a 32&nbsp;GB Mac</td><td>A dense <code>~27B</code> at <code>Q4_K_M</code>/<code>UD-Q5</code> for peak reasoning, or a coder <code>MoE</code> (<code>~30B-A3B</code>) at <code>Q4_K_M</code> for fast tool loops. Keep model + context under ~24&nbsp;GB.</td></tr>
-      <tr><td>To fit a bigger model in little RAM</td><td>An <code>IQ4_XS</code> or Unsloth <code>UD-Q4_K_XL</code> / <code>UD-IQ3</code> quant.</td></tr>
+      <tr><td>A reliable everyday assistant</td><td>A <code>7-14B</code> <code>Instruct</code> model at <code>Q4_K_M</code> or <code>IQ4_XS</code>, or MLX <code>4bit</code>/<code>DWQ</code>.</td></tr>
+      <tr><td>The best you can run with tools</td><td>The largest <code>Instruct</code> model that fits at about 4.25 bpw or more (or an <code>MoE</code>); favor reasoning variants for hard tasks.</td></tr>
+      <tr><td>Agentic coding on a 32&nbsp;GB Mac</td><td>An MoE around <code>35B-A3B</code> at <code>IQ4_XS</code>/<code>UD-IQ4_XS</code> for fast tool loops, or a dense <code>~27B</code> at <code>Q4_K_M</code> for peak reasoning. Keep model plus context under about 24&nbsp;GB.</td></tr>
+      <tr><td>To fit a bigger model in little memory</td><td>An <code>IQ4_XS</code>, or a calibrated 3-bit such as <code>UD-IQ3_S</code>/<code>IQ3_XXS</code>. Compare files by size.</td></tr>
       <tr><td>Maximum fidelity, memory no object</td><td><code>Q6_K</code> or <code>Q8_0</code> of your chosen size.</td></tr>
-      <tr><td>Speed on a small Mac</td><td>A <code>1–3B</code> <code>Instruct</code> model at <code>Q4_K_M</code>.</td></tr>
+      <tr><td>Speed on a small Mac</td><td>A <code>1-3B</code> <code>Instruct</code> model at <code>Q4_K_M</code>, or a small MoE.</td></tr>
     </tbody>
   </table>
 
   <div class="footer">
-    When you select a model in Cadabra, the <b>Name decoder</b> in the Model Info panel breaks down that exact file's tags. This guide is the long-form reference behind it.
+    When you select a model in Cadabra, the <b>Name decoder</b> in the Model Info panel breaks down that exact name's tags. This guide is the long-form reference behind it.
   </div>
 
 </div>

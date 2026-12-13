@@ -21,6 +21,7 @@ ends_with() {
 # -----------------------------------------------------------------------------------------
 section "the pages are in the application"
 check_exists "the model guide"   "$HELP/model_guide.html"
+check "the model guide is plain ASCII" "" "$(LC_ALL=C /usr/bin/grep -n '[^ -~]' "$HELP/model_guide.html" | /usr/bin/tr -d '\t' | /usr/bin/head -3)"
 check_exists "the AgentVM guide" "$HELP/agentvm_guide.html"
 check "the AgentVM guide is plain ASCII" "" "$(LC_ALL=C /usr/bin/grep -n '[^ -~]' "$HELP/agentvm_guide.html" | /usr/bin/tr -d '\t' | /usr/bin/head -3)"
 check_exists "the sandbox packs guide" "$HELP/sandbox_packs_guide.html"
