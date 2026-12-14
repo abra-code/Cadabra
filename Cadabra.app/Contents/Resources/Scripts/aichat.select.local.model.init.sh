@@ -67,6 +67,12 @@ ICON_TOOLS="hammer"
 # renders as nothing at all (verified: zero-size, no placeholder), which is exactly what a
 # marker column should show when there is nothing to mark.
 ICON_NO_TOOLS=""
+# A helper file: part of what some model loads, never a chat model of its own (gguf_helper_role).
+# Its rows follow every model's, so the two never mix, and the name says the role.
+ICON_HELPER="puzzlepiece.extension"
+# In the format column, for a model published without the lookup table it needs: it cannot load
+# as it is, and Model Info says why.
+ICON_NEEDS_TABLE="exclamationmark.triangle"
 
 # Take ownership of an arm from a chat window's model bar, moving it out of the global key and
 # into this selector's own scope - see model_switch_capture. A no-op when the selector was
@@ -92,7 +98,11 @@ model_switch_capture "$window_uuid"
 emit_model_row() {
 	local path="$1"
 	local engine="${2:-$(model_engine "$path")}"
-	[ -n "$engine" ] || return 0
+	if [ -z "$engine" ]; then
+		# A part whose model is not all here is no model, but may be a helper file.
+		emit_helper_row "$path"
+		return 0
+	fi
 	# The on-device model has its own emitter (add_foundation_row): no size to format, and a
 	# name that depends on availability. Refused here so a sentinel arriving from an unexpected
 	# source - a recents entry written by an older build - cannot produce a "0.0 GB" row.
@@ -105,8 +115,17 @@ emit_model_row() {
 		mlx)  icon="$ICON_MLX" ;;
 		*)    icon="" ;;
 	esac
-	# One header read for the tools and size answers below (gguf_info_load).
-	[ "$engine" = "gguf" ] && gguf_info_load "$path"
+	# One header read for the role, tools and size answers below (gguf_info_load).
+	if [ "$engine" = "gguf" ]; then
+		gguf_info_load "$path"
+		local role
+		role="$(gguf_helper_role "$path")"
+		if [ -n "$role" ]; then
+			emit_helper_row "$path"
+			return 0
+		fi
+		gguf_needs_table "$path" && icon="$ICON_NEEDS_TABLE"
+	fi
 	if model_supports_tools "$path" "$engine"; then
 		tools="$ICON_TOOLS"
 	else
@@ -116,6 +135,28 @@ emit_model_row() {
 	bytes="$(model_bytes "$path" "$engine")"
 	size=$(printf "%.1f GB" "$(echo "scale=4; $bytes / (1024*1024*1024)" | /usr/bin/bc -l 2>/dev/null)")
 	printf '%s\t%s\t%s\t%s\t%s\n' "$icon" "$name" "$tools" "$size" "$path"
+}
+
+# emit_helper_row <path> -> the row of a helper file: "<puzzle piece> \t <role>: <name> \t \t
+# N.N GB \t path", or nothing when <path> is not one. The name is the model it came with, and
+# which part of it: "Lookup table: Qwen4-35B-A3B-UD-IQ4_XS part 2".
+emit_helper_row() {
+	local path="$1"
+	local role="$(gguf_helper_role "$path")"
+	[ -n "$role" ] || return 0
+	local name="$(gguf_model_name "$path")"
+	local index="$(gguf_split_index "$path")"
+	[ -n "$index" ] && name="${name} part ${index}"
+	local bytes
+	if gguf_is_whole_model "$path"; then
+		bytes="$(gguf_model_bytes "$path")"
+	else
+		bytes="$(/usr/bin/stat -f%z -L "$path" 2>/dev/null)"
+	fi
+	case "$bytes" in ''|*[!0-9]*) bytes=0 ;; esac
+	local size=$(printf "%.1f GB" "$(echo "scale=4; $bytes / (1024*1024*1024)" | /usr/bin/bc -l 2>/dev/null)")
+	printf '%s\t%s: %s\t%s\t%s\t%s\n' "$ICON_HELPER" "$(gguf_role_label "$role")" "$name" \
+		"$ICON_NO_TOOLS" "$size" "$path"
 }
 
 # ── Apple Foundation Models ───────────────────────────────────────────────────
@@ -174,6 +215,8 @@ add_foundation_row() {
 }
 
 buffer=""
+# Helper files' rows, listed after every model's.
+helper_buffer=""
 seen=""
 
 # add_row <path> [engine] - dedup by path, then append. A model reachable through two roots
@@ -184,8 +227,13 @@ add_row() {
 	seen="${seen}[$path]"
 	local row
 	row=$(emit_model_row "$path" "$2")
-	[ -n "$row" ] && buffer="${buffer}${row}
-"
+	[ -n "$row" ] || return 0
+	case "$row" in
+		"$ICON_HELPER	"*) helper_buffer="${helper_buffer}${row}
+" ;;
+		*) buffer="${buffer}${row}
+" ;;
+	esac
 }
 
 # Before the disk scan, so it heads the list. It also claims its sentinel in `seen`, which
@@ -237,6 +285,7 @@ while IFS= read -r recent_path; do
 	add_row "$recent_path" ""
 done <<< "$recent_paths"
 
+buffer="${buffer}${helper_buffer}"
 if [ -n "$buffer" ]; then
 	printf "%s" "$buffer" | "$dialog_tool" "$window_uuid" $TABLE_ID omc_table_set_rows_from_stdin
 fi

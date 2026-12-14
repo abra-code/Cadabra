@@ -685,6 +685,12 @@ if [ -z "$selected_path" ]; then
 fi
 
 engine=$(model_engine "$selected_path")
+# A helper file listed on its own (a part whose model's first part is gone) has no engine, but is
+# a GGUF file like any other, deleted the same way.
+if [ -z "$engine" ]; then
+    helper_role="$(gguf_helper_role "$selected_path")"
+    [ -n "$helper_role" ] && engine="gguf"
+fi
 echo "Selected model: $selected_path (engine=${engine:-unknown})"
 
 case "$engine" in

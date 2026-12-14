@@ -56,6 +56,12 @@ trap 'pb_set "$running_key" ""; launch_lock_release' EXIT
 engine=$(model_engine "$selected_path")
 # One header read for the MTP and memory answers below (gguf_info_load).
 [ "$engine" = "gguf" ] && gguf_info_load "$selected_path"
+# A helper file, or a model without its lookup table: the button is disabled for both, so this
+# is the defense. By name, not engine: a helper part whose model's first part is gone has no
+# engine, and would otherwise reach the MLX branch below.
+case "$selected_path" in
+    *.gguf) model_alert_gguf_problem "$selected_path" && exit 0 ;;
+esac
 label=$(model_display_label "$selected_path")
 db="$HOME/Library/Application Support/Cadabra/benchmarks.json"
 py="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
@@ -179,7 +185,15 @@ fi
 current=$(pb_get "aichatv2_selected_model_${window_uuid}")
 # Non-empty is not enough: the on-device row stamps a non-empty SENTINEL, so a run that finishes
 # while it is selected would re-enable a button that row deliberately disables.
+bench_reenable=0
 if [ -n "$current" ] && [ "$(model_engine "$current")" != "foundation" ]; then
+    bench_reenable=1
+    # Nor for a helper file or a model without its lookup table, whose rows disable it too.
+    case "$current" in
+        *.gguf) [ -n "$(gguf_load_problem "$current")" ] && bench_reenable=0 ;;
+    esac
+fi
+if [ "$bench_reenable" = 1 ]; then
     "$dialog_tool" "$window_uuid" $BENCH_BTN_ID omc_enable
 fi
 if [ "$current" = "$selected_path" ]; then

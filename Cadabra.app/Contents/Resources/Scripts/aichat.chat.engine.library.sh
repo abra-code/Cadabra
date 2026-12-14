@@ -785,6 +785,10 @@ chat_engine_load() {
 	elif [ -z "$engine" ]; then
 		model_alert_not_loadable "$model_path"
 		return 1
+	elif [ "$engine" = "gguf" ] && [ "$external_active" != "true" ]; then
+		# A helper file, or a model without its lookup table: refused with the reason rather
+		# than left to llama-server's "tensor not found".
+		model_alert_gguf_problem "$model_path" && return 1
 	fi
 
 	# The external check joins the two guards above for the same reason they have it: this branch
@@ -1073,6 +1077,9 @@ chat_engine_switch() {
 	if [ -z "$target_engine" ]; then
 		model_alert_not_loadable "$model_path"
 		return 1
+	fi
+	if [ "$target_engine" = "gguf" ]; then
+		model_alert_gguf_problem "$model_path" && return 1
 	fi
 	if [ "$target_engine" = "mlx" ]; then
 		chat_engine_physical_mlx_dir "$model_path" || return 1

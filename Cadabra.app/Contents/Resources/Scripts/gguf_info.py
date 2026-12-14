@@ -12,10 +12,14 @@ Usage:
   mtp=1|0              the model carries its own multi-token prediction (MTP) head (see below)
   arch=NAME            general.architecture, empty when absent
   context_length=N     <arch>.context_length, the context the model was trained for, or empty
+  role=model|table|mtp what the file is: a model, or a helper file another model loads beside
+                       its own (see below)
+  needs_table=1|0      the model needs a per-layer lookup table that none of its parts holds
 
-When a part cannot be read, every fact takes its safe value (false, 0, 0, empty, empty) and the
-reason goes to stderr: an unreadable model is sized by its files, offered no tools and launched
-without MTP, none of which can break a launch. The status is 0 either way.
+When a part cannot be read, every fact takes its safe value (false, 0, 0, empty, empty, model, 0)
+and the reason goes to stderr: an unreadable model is sized by its files, offered no tools,
+launched without MTP and listed as a model, so llama-server's own message explains a failed
+launch. The status is 0 either way.
 
 lazy_bytes: some architectures carry a per-layer token lookup table ("per_layer_token_embd.weight")
 that llama.cpp maps and reads only the rows a batch needs, rather than loading it. In llama.cpp
@@ -36,6 +40,21 @@ nextn.eh_proj"). So a model has the head only when its metadata sets <arch>.next
 above 0 AND at least one tensor is named "blk.N.nextn.*", in any part. A converter that ships the
 head as a separate file (ggml-org's mtp-*.gguf) may keep the count while leaving the tensors out.
 Unsloth's Qwen4 GGUFs carry both (qwen4exp.nextn_predict_layers = 1, blk.40.nextn.*).
+
+role and needs_table: some models are published without part of what they load, which then
+comes in a file of its own that llama-server adds with --shard. Two such helpers exist:
+  - table: the per-layer lookup table alone ("per_layer_token_embd.weight"). Every second part
+    of Unsloth's split Qwen4-35B-A3B quants is exactly this, and fine-tunes such as the
+    Fable 5 distill ship without it.
+  - mtp: an MTP head alone (every tensor named "blk.N.nextn.*"), as ggml-org's mtp-*.gguf.
+A file whose tensors are all of one helper kind has that role; anything else is a model.
+A model needs a table when llama.cpp creates the tensor for it and no part holds it. llama.cpp
+b12977 creates it for gemma4 when <arch>.embedding_length_per_layer_input is above 0, and for
+qwen4exp when <arch>.ple.layers is present (src/models/gemma4.cpp, qwen4exp.cpp). So: qwen4exp,
+or any architecture with <arch>.ple.* keys, needs one when ple.layers lists a layer; gemma4 and
+gemma3n when embedding_length_per_layer_input is above 0; any other none, since a wrong yes would
+refuse a model that loads. Without the table, llama-server stops with
+"tensor 'per_layer_token_embd.weight' not found".
 
 The file is mapped, not read: walking a 250k-entry vocabulary is then a loop over memory rather
 than a quarter-million reads, and none of the tensor data is touched.
@@ -68,11 +87,13 @@ class Array:
 
 
 class Header:
-    """One part's metadata (key -> value) and tensors ((data offset, name), in file order)."""
+    """One part's metadata (key -> value), tensors ((data offset, name), in file order) and
+    each tensor's shape (name -> (dimensions, GGML type))."""
 
-    def __init__(self, metadata, tensors, data_size):
+    def __init__(self, metadata, tensors, shapes, data_size):
         self.metadata = metadata
         self.tensors = tensors
+        self.shapes = shapes
         self.data_size = data_size
 
 
@@ -142,16 +163,20 @@ def parse(m):
         key = read_str()
         metadata[key] = read_value(take("I"))
     tensors = []
+    shapes = {}
     for _ in range(n_tensors):
         name = read_str()
         n_dims = take("I")
-        pos += 8 * n_dims + 4                     # dimensions, then the type
+        if n_dims > 8:                            # GGML_MAX_DIMS is 4
+            raise ValueError("tensor %s has %d dimensions" % (name, n_dims))
+        dims = tuple(take("Q") for _ in range(n_dims))
+        shapes[name] = (dims, take("I"))
         tensors.append((take("Q"), name))
     alignment = int_value(metadata.get("general.alignment"))
     if alignment is None or alignment <= 0:
         alignment = 32
     data_start = (pos + alignment - 1) // alignment * alignment
-    return Header(metadata, tensors, len(m) - data_start)
+    return Header(metadata, tensors, shapes, len(m) - data_start)
 
 
 def lazy_bytes(header):
@@ -187,6 +212,39 @@ def has_mtp_tensors(header):
     return any(name.startswith("blk.") and ".nextn." in name for _, name in header.tensors)
 
 
+TABLE_TENSOR = "per_layer_token_embd.weight"
+# Architectures whose table llama.cpp creates whenever the per-layer width is above 0. Any other
+# architecture without ple.* keys is taken to need none: a wrong "needs a table" would refuse a
+# model that loads, while a missed one only leaves llama-server's own message, as before.
+WIDTH_RULE_ARCHS = {"gemma4", "gemma3n"}
+
+
+def is_mtp_tensor(name):
+    return name.startswith("blk.") and ".nextn." in name
+
+
+def file_role(headers):
+    names = [name for h in headers for _, name in h.tensors]
+    if names and all(name == TABLE_TENSOR for name in names):
+        return "table"
+    if names and all(is_mtp_tensor(name) for name in names):
+        return "mtp"
+    return "model"
+
+
+def needs_table(headers, arch):
+    if not arch or any(TABLE_TENSOR in h.shapes for h in headers):
+        return False
+    first = headers[0].metadata
+    if arch == "qwen4exp" or any(key.startswith(arch + ".ple.") for key in first):
+        layers = first.get(arch + ".ple.layers")
+        return isinstance(layers, Array) and layers.length > 0
+    if arch not in WIDTH_RULE_ARCHS:
+        return False
+    width = int_value(first.get(arch + ".embedding_length_per_layer_input"))
+    return width is not None and width > 0
+
+
 def facts(paths):
     headers = [read_header(p) for p in paths]
     if not headers:
@@ -203,17 +261,20 @@ def facts(paths):
     arch = arch if isinstance(arch, str) and arch.isprintable() else ""
     context = int_value(first.get(arch + ".context_length")) if arch else None
     mtp = any(has_mtp_layers(h) for h in headers) and any(has_mtp_tensors(h) for h in headers)
+    role = file_role(headers)
     return [
         ("tools", "true" if "tool_call" in template else "false"),
         ("lazy_bytes", str(sum(lazy_bytes(h) for h in headers))),
         ("mtp", "1" if mtp else "0"),
         ("arch", arch),
         ("context_length", "" if context is None else str(context)),
+        ("role", role),
+        ("needs_table", "1" if role == "model" and needs_table(headers, arch) else "0"),
     ]
 
 
 SAFE_FACTS = [("tools", "false"), ("lazy_bytes", "0"), ("mtp", "0"),
-              ("arch", ""), ("context_length", "")]
+              ("arch", ""), ("context_length", ""), ("role", "model"), ("needs_table", "0")]
 
 
 def one_line(value):
@@ -231,7 +292,8 @@ def dump(paths):
             print("%s = %s" % (key, one_line(value)))
         print("-- %d tensors, %d data bytes" % (len(header.tensors), header.data_size))
         for offset, name in header.tensors:
-            print("%s @ %d" % (name, offset))
+            dims, ggml_type = header.shapes[name]
+            print("%s @ %d %s type %d" % (name, offset, "x".join(str(d) for d in dims), ggml_type))
 
 
 def main(argv):

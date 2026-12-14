@@ -125,6 +125,21 @@ Expected either a .gguf file, or a folder containing config.json and .safetensor
     "$alert" --level "stop" --title "$APPLET_NAME" --ok "OK" "$alert_message"
 }
 
+# model_alert_gguf_problem <path> -> 0, after an alert, when <path> is a GGUF that llama-server
+# cannot load as a chat model although model_engine accepts it: a helper file, or a model
+# without its lookup table (gguf_load_problem). 1, saying nothing, otherwise.
+model_alert_gguf_problem() {
+    # One header read for both questions, kept for the launch that follows (gguf_info_load).
+    # Without it each runs gguf_info.py again, on every Continue and every load.
+    gguf_is_whole_model "$1" && gguf_info_load "$1"
+    local _problem
+    _problem="$(gguf_load_problem "$1")"
+    [ -n "$_problem" ] || return 1
+    echo "not loadable as a chat model: $1"
+    "$alert" --level "stop" --title "$APPLET_NAME" --ok "OK" "$_problem"
+    return 0
+}
+
 # model_engine_label <engine> -> the engine's name as a PERSON should read it.
 # `gguf`/`mlx`/`foundation` are internal identifiers; putting them in an alert produces
 # "This conversation runs on foundation", which is not English.

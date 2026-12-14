@@ -536,6 +536,17 @@ EOF
     "$_py" -I -B "$_reader" facts "$@" 2>/dev/null
 }
 
+# gguf_file_facts <file> -> gguf_info.py's facts of this one file, whatever model it belongs to:
+# for a part whose model is not all on disk, where gguf_info_facts would read nothing.
+gguf_file_facts() {
+    local _py="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
+    local _reader="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/gguf_info.py"
+    if [ ! -x "$_py" ] || [ ! -f "$_reader" ]; then
+        return 0
+    fi
+    "$_py" -I -B "$_reader" facts "$1" 2>/dev/null
+}
+
 # gguf_info_load <path> -> nothing; keeps the facts of <path> for the helpers (see above).
 gguf_info_load() {
     GGUF_INFO_FACTS="$(gguf_info_facts "$1")"
@@ -572,6 +583,64 @@ gguf_mtp_args() {
     local _has="$(gguf_info_fact "$1" mtp)"
     if [ "$_has" = "1" ]; then
         printf '%s\n' "--spec-type draft-mtp --spec-draft-n-max 2"
+    fi
+}
+
+# ── Helper files ──────────────────────────────────────────────────────────────
+# Some models are published without part of what they load, and that part comes as a GGUF file
+# of its own: the per-layer lookup table, or an MTP head (role and needs_table in gguf_info.py).
+# Such a helper is never a chat model. The picker lists it after every model, with a puzzle
+# piece, so its size is visible and it can be deleted, and nothing loads it as a model.
+
+# gguf_helper_role <path> -> "table" or "mtp" when <path> is a helper file on its own, nothing
+# otherwise. A part of a split model that is all on disk belongs to that model and is not one:
+# every second part of Unsloth's Qwen4 quants holds only the table, and is listed with its model.
+gguf_helper_role() {
+    case "$1" in *.gguf) ;; *) return 0 ;; esac
+    [ -f "$1" ] || return 0
+    local _role=""
+    if gguf_is_whole_model "$1"; then
+        _role="$(gguf_info_fact "$1" role)"
+    else
+        local _first="$(gguf_first_part "$1")"
+        gguf_is_whole_model "$_first" && return 0
+        _role="$(gguf_file_facts "$1" | /usr/bin/sed -n 's/^role=//p')"
+    fi
+    case "$_role" in
+        table|mtp) printf '%s\n' "$_role" ;;
+    esac
+}
+
+# gguf_role_label <role> -> how the list and Model Info name a helper's role.
+gguf_role_label() {
+    case "$1" in
+        table) printf '%s\n' "Lookup table" ;;
+        mtp)   printf '%s\n' "MTP head" ;;
+    esac
+}
+
+# gguf_needs_table <path> -> 0 when the model needs a per-layer lookup table it does not hold.
+gguf_needs_table() {
+    [ "$(gguf_info_fact "$1" needs_table)" = "1" ]
+}
+
+# gguf_load_problem <path> -> why llama-server cannot load <path> as a chat model, as text for
+# an alert: it is a helper file, or a model published without its lookup table. Nothing
+# otherwise. Asked before a launch, so the user reads this rather than llama-server's
+# "tensor 'per_layer_token_embd.weight' not found".
+gguf_load_problem() {
+    local _name="$(/usr/bin/basename "$1" .gguf)"
+    local _role="$(gguf_helper_role "$1")"
+    case "$_role" in
+        table)
+            printf '"%s" is not a model. It holds the per-layer lookup table that some models load beside their own file, so it cannot be chatted with on its own.\n' "$_name"
+            return 0 ;;
+        mtp)
+            printf '"%s" is not a model. It holds a multi-token prediction (MTP) head that a model can load beside its own file to generate faster, so it cannot be chatted with on its own.\n' "$_name"
+            return 0 ;;
+    esac
+    if gguf_needs_table "$1"; then
+        printf '"%s" was published without its per-layer lookup table, and cannot load without one.\n\nSome publishers ship the table as a separate file, often the second part of the base model'"'"'s split download.\n' "$_name"
     fi
 }
 

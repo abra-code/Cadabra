@@ -193,6 +193,49 @@ ${warn}Best for short, bounded work - quick questions, summaries, rewriting. For
         *)                                              source_label="Local file" ;;
     esac
 
+    # ── A helper file: part of what some model loads, never a chat model ──────
+    # Listed so its size is visible and it can be deleted (gguf_helper_role). A part of a split
+    # model whose first part is gone has no engine, but is still a file Delete can remove.
+    helper_role=""
+    case "$selected_path" in
+        *.gguf) helper_role="$(gguf_helper_role "$selected_path")" ;;
+    esac
+    if [ -n "$helper_role" ]; then
+        "$dialog_tool" "$window_uuid" $LOAD_BUTTON_ID omc_disable
+        "$dialog_tool" "$window_uuid" $BENCH_BTN_ID omc_disable
+        "$dialog_tool" "$window_uuid" $DELETE_BUTTON_ID omc_enable
+        "$dialog_tool" "$window_uuid" $USE_TOOLS_TOGGLE_ID false
+        "$dialog_tool" "$window_uuid" $BENCH_TEXT_ID \
+            "Benchmarking measures a model. A helper file is only loaded beside one."
+        if gguf_is_whole_model "$selected_path"; then
+            helper_bytes="$(gguf_model_bytes "$selected_path")"
+        else
+            helper_bytes="$(/usr/bin/stat -f%z -L "$selected_path" 2>/dev/null)"
+        fi
+        case "$helper_bytes" in ''|*[!0-9]*) helper_bytes=0 ;; esac
+        helper_shared=""
+        helper_other="$(gguf_shared_with "$selected_path" | /usr/bin/head -n 1)"
+        if [ -n "$helper_other" ]; then
+            helper_shared="**Shared:**   stored once with $(gguf_model_name "$helper_other")  
+"
+        fi
+        case "$helper_role" in
+            table) helper_about="It holds the per-layer lookup table that some models are published without, and load beside their own file. Only such a model uses it; it cannot be chatted with on its own." ;;
+            *)     helper_about="It holds a multi-token prediction (MTP) head, which a model published without one can load beside its own file to generate faster. It cannot be chatted with on its own." ;;
+        esac
+        gap=$(printf '\342\240\200')
+        info="**Helper:**   $(gguf_role_label "$helper_role")  
+**Size:**     $(format_bytes "$helper_bytes")  
+${helper_shared}**Source:**   ${source_label}  
+**Modified:** ${modified}  
+**Path:**     ${selected_path}  
+${gap}  
+This file is not a model. ${helper_about}"
+        "$dialog_tool" "$window_uuid" $INFO_TEXT_ID markdown "$info"
+        pb_set "aichatv2_selected_model_${window_uuid}" "$selected_path"
+        exit 0
+    fi
+
     if model_supports_tools "$selected_path" "$engine"; then
         tools_label="Supported"
         # ON by default for a model that can drive the tool loop - but NOT when this selector is
@@ -246,6 +289,18 @@ ${warn}Best for short, bounded work - quick questions, summaries, rewriting. For
 $(gguf_part_paths "$selected_path")
 EOF_PARTS
     fi
+    # A model published without the lookup table it needs cannot load as it is: no Continue and
+    # no Benchmark, and Model Info says why (gguf_load_problem has the alert's wording).
+    table_row=""
+    table_note=""
+    needs_table=0
+    if [ "$engine" = "gguf" ] && gguf_needs_table "$selected_path"; then
+        needs_table=1
+        "$dialog_tool" "$window_uuid" $LOAD_BUTTON_ID omc_disable
+        table_row="**Lookup table:** missing${br}
+"
+        table_note="This model was published without its per-layer lookup table, and cannot load without one. Some publishers ship the table as a separate file, often the second part of the base model's split download."
+    fi
     mtp_row=""
     if [ -n "$mtp_args" ]; then
         mtp_row="**MTP:**      Yes, chats use multi-token prediction to generate faster${br}
@@ -254,7 +309,7 @@ EOF_PARTS
     info="**Model:**    ${filename}${br}
 **Engine:**   ${engine_label}${br}
 **Size:**     ${size_gb} GB${size_note}${br}
-${shared_row}**Tools:**    ${tools_label}${br}
+${shared_row}${table_row}**Tools:**    ${tools_label}${br}
 ${mtp_row}**Source:**   ${source_label}${br}
 **Modified:** ${modified}${br}
 **Path:**     ${selected_path}${br}"
@@ -265,6 +320,12 @@ ${mtp_row}**Source:**   ${source_label}${br}
     # the trailing hard break and glues the decoder onto the path. A U+2800 (Braille
     # blank) keeps the line non-empty so it stays in the same paragraph and renders
     # as a visible gap, while the two-space hard breaks give the line breaks.
+    if [ -n "$table_note" ]; then
+        gap=$(printf '\342\240\200')
+        info="${info}${br}
+${gap}${br}
+${table_note}"
+    fi
     glossary=$(decode_model_acronyms "$filename")
     if [ -n "$glossary" ]; then
         gap=$(printf '\342\240\200')
@@ -297,7 +358,9 @@ ${glossary}"
     bench_running=$(pb_get "aichatv2_bench_running_${window_uuid}")
     bench_epoch="${bench_running##*|}"
     case "$bench_epoch" in *[!0-9]*|"") bench_epoch=0 ;; esac
-    if [ -z "$bench_running" ] || [ $(( $(/bin/date +%s) - bench_epoch )) -gt 7200 ]; then
+    if [ "$needs_table" = "1" ]; then
+        "$dialog_tool" "$window_uuid" $BENCH_BTN_ID omc_disable
+    elif [ -z "$bench_running" ] || [ $(( $(/bin/date +%s) - bench_epoch )) -gt 7200 ]; then
         "$dialog_tool" "$window_uuid" $BENCH_BTN_ID omc_enable
     fi
 else

@@ -4,7 +4,8 @@
 Usage: make_gguf.py <out> <data_bytes> <spec> [<spec> ...]
 
 A spec is either a tensor, <name>:<offset>, or a metadata key, @<key>=<type>:<value>, where
-<type> is u32, i32, f32, bool (true/false), str, or strs (a string array, values split on ",").
+<type> is u32, i32, f32, bool (true/false), str, strs (a string array, values split on ","),
+or i32s (an int32 array, values split on ",").
 
 The file is a valid GGUF header (general.alignment = 32, then the keys given, then the tensors
 as one-dimensional F32) followed by <data_bytes> of tensor data. The data is a hole: the file
@@ -39,6 +40,10 @@ def gguf_value(kind, text):
         items = text.split(",")
         body = struct.pack("<I", 8) + struct.pack("<Q", len(items))
         return 9, body + b"".join(gguf_str(i) for i in items)
+    if kind == "i32s":
+        items = [int(i) for i in text.split(",")]
+        body = struct.pack("<I", 5) + struct.pack("<Q", len(items))
+        return 9, body + b"".join(struct.pack("<i", i) for i in items)
     raise ValueError("unknown metadata type " + kind)
 
 

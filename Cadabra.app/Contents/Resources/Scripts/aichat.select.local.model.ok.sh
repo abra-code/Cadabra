@@ -100,6 +100,13 @@ Check Apple Intelligence in System Settings, or try again after a macOS update."
     esac
 fi
 
+# ── A GGUF file that is not a chat model ──────────────────────────────────────
+# A helper file, or a model without its lookup table. Continue is disabled for both, so this
+# is the defense; refused before the switch arm is consumed, so the picker stays open.
+case "$selected_path" in
+    *.gguf) model_alert_gguf_problem "$selected_path" && exit 0 ;;
+esac
+
 # ── In-place model switch? ────────────────────────────────────────────────────
 # Armed by a chat window's model bar (aichat.model.switch) and captured by this selector's own
 # init, so two selectors open at once cannot answer for each other. Instead of opening a new chat
