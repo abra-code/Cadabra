@@ -80,6 +80,16 @@
       "NAME" : "Cadabra"
     },
     {
+      "COMMAND_ID" : "aichat.select.local.model.identical",
+      "EXECUTION_MODE" : "exe_script_file",
+      "NAME" : "Cadabra"
+    },
+    {
+      "COMMAND_ID" : "aichat.select.local.model.identical.stop",
+      "EXECUTION_MODE" : "exe_script_file",
+      "NAME" : "Cadabra"
+    },
+    {
       "COMMAND_ID" : "aichat.select.local.model.browse",
       "EXECUTION_MODE" : "exe_script_file",
       "NAME" : "Cadabra"

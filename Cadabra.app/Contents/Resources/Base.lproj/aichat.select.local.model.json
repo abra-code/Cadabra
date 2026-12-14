@@ -41,6 +41,53 @@
         }
       },
       {
+        "type": "VStack",
+        "id": 25,
+        "properties": {
+          "hidden": true,
+          "alignment": "leading",
+          "spacing": 2,
+          "padding": { "leading": 8, "trailing": 8, "top": 4 }
+        },
+        "children": [
+          {
+            "type": "HStack",
+            "properties": { "spacing": 6 },
+            "children": [
+              {
+                "type": "ProgressView",
+                "id": 27,
+                "properties": {
+                  "value": 0.0,
+                  "total": 100.0,
+                  "frame": { "maxWidth": "infinity" }
+                }
+              },
+              {
+                "type": "Button",
+                "id": 29,
+                "properties": {
+                  "systemImage": "xmark.circle.fill",
+                  "imageScale": "medium",
+                  "buttonStyle": "plain",
+                  "help": "Stop checking",
+                  "actionID": "aichat.select.local.model.identical.stop"
+                }
+              }
+            ]
+          },
+          {
+            "type": "Text",
+            "id": 28,
+            "properties": {
+              "text": "",
+              "font": "caption",
+              "foregroundStyle": "secondary"
+            }
+          }
+        ]
+      },
+      {
         "type": "HStack",
         "properties": {
           "spacing": 0
@@ -68,6 +115,18 @@
               "buttonStyle": "plain",
               "help": "Reload the model list",
               "actionID": "aichat.select.local.model.reload",
+              "frame": { "width": 32, "height": 28 }
+            }
+          },
+          {
+            "type": "Button",
+            "id": 26,
+            "properties": {
+              "systemImage": "square.on.square",
+              "imageScale": "medium",
+              "buttonStyle": "plain",
+              "help": "Find identical model files and store them once",
+              "actionID": "aichat.select.local.model.identical",
               "frame": { "width": 32, "height": 28 }
             }
           },

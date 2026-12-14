@@ -18,13 +18,16 @@
 # The record (GGUF_HASH_INDEX) holds the checksum of each file Cadabra has downloaded, cloned or
 # checked, with the size and modification time it had then, so a file that changed since is not
 # trusted. A file that is not in the record is checked only when its size is exactly the size of
-# the file about to be downloaded: hashing runs at about 2.4 GB/s on one core of an M1 Pro, the
-# chip's own limit, so it costs about 5 seconds for an 11.5 GB file, once.
+# the file about to be downloaded, or when the user asks for identical files to be found
+# (aichat.select.local.model.identical.sh). Nothing is hashed in the background. Hashing runs at
+# about 2.4 GB/s on one core of an M1 Pro, the chip's own limit, so it costs about 5 seconds for
+# an 11.5 GB file, once.
 #
 # One line per file: "<sha256> TAB <bytes> TAB <mtime> TAB <shared 0|1> TAB <path>". The path is
 # last because it is the one field that can hold spaces; a path with a tab or a newline in it is
-# never recorded. shared is 1 for a file Cadabra cloned or cloned from: two recorded files with
-# the same checksum may also be two separate downloads, which share nothing.
+# never recorded. shared is 1 for a file Cadabra cloned or cloned from. It is there for a person
+# reading the record and decides nothing: whether files share storage is read from the disk
+# (gguf_shared_with), because two files with the same checksum may be separate copies.
 [ -n "${__AICHAT_MODEL_SHARING_LIB:-}" ] && return 0
 __AICHAT_MODEL_SHARING_LIB=1
 
@@ -220,33 +223,111 @@ gguf_clone_file() {
     [ -n "$_from" ] && [ "$_from" = "$_to" ]
 }
 
-# gguf_model_name <path> -> the model a GGUF file belongs to, named as the picker lists it:
+# gguf_model_name <path> -> the model a GGUF file belongs to, named as the picker lists it
+# ("another file" for gguf_shared_with's "?"):
 # "Qwen4-35B-A3B-UD-IQ4_NL" for either part of that split model. What Model Info and Delete name
 # as the other side of a shared file: its folder is often just "main".
 gguf_model_name() {
+    if [ "$1" = "?" ]; then
+        printf '%s\n' "another file"
+        return 0
+    fi
     local _name="${1##*/}"
     _name="${_name%$GGUF_SPLIT_SUFFIX_GLOB}"
     printf '%s\n' "${_name%.gguf}"
 }
 
-# gguf_shared_with <path> -> the other files that share <path>'s storage, one per line: recorded
-# with the same checksum, both as shared (cloned), both unchanged, on the same disk.
-gguf_shared_with() {
-    [ -f "$GGUF_HASH_INDEX" ] || return 0
-    local _mine="$(gguf_hash_recorded "$1")"
-    [ -n "$_mine" ] || return 0
+# file_identity <subcommand> <args...> -> runs file_identity.py with the bundled Python. Nothing,
+# and status 1, when it cannot run.
+file_identity() {
+    local _py="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
+    local _tool="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/file_identity.py"
+    if [ ! -x "$_py" ] || [ ! -f "$_tool" ]; then
+        return 1
+    fi
+    # -B: no bytecode written into the signed bundle. -I: nothing from the environment.
+    "$_py" -I -B "$_tool" "$@" 2>/dev/null
+}
+
+# gguf_clone_identity <path> -> "<clone id> <clone count>" of the file, read from the disk: files
+# with the same id share their storage (file_identity.py says how that is read). Nothing when it
+# cannot be told.
+gguf_clone_identity() {
     local _tab="$(printf '\t')"
-    local _self_shared
-    _self_shared="$(GGUF_RECORD_PATH="$1" /usr/bin/awk -F'\t' \
-        '$5 == ENVIRON["GGUF_RECORD_PATH"] { print $4; exit }' "$GGUF_HASH_INDEX")"
-    [ "$_self_shared" = "1" ] || return 0
-    local _device="$(gguf_file_device "$1")"
-    local _sha _bytes _mtime _shared _path
-    while IFS="$_tab" read -r _sha _bytes _mtime _shared _path; do
-        [ "$_sha" = "$_mine" ] && [ "$_shared" = "1" ] || continue
-        [ "$_path" != "$1" ] || continue
-        [ "$(gguf_file_stamp "$_path")" = "$_bytes $_mtime" ] || continue
-        [ "$(gguf_file_device "$_path")" = "$_device" ] || continue
-        printf '%s\n' "$_path"
-    done < "$GGUF_HASH_INDEX"
+    local _id _count _path
+    IFS="$_tab" read -r _id _count _path <<EOF
+$(file_identity clones "$1")
+EOF
+    case "$_id" in ''|*[!0-9]*) return 0 ;; esac
+    case "$_count" in ''|*[!0-9]*) return 0 ;; esac
+    printf '%s %s\n' "$_id" "$_count"
+}
+
+# gguf_shared_with <path> -> what shares <path>'s storage, one per line: the other recorded files
+# of the same size with the same clone id, or "?" when the disk says the storage is shared but no
+# such file is known (the record was lost, or another tool made the clone). Nothing when the file
+# shares nothing.
+#
+# The disk decides, not the record's shared flag: a flag says what Cadabra once did, and is wrong
+# after a lost record, a clone made by another tool, or a later delete and separate download.
+gguf_shared_with() {
+    local _self="$1"
+    local _mine="$(gguf_clone_identity "$_self")"
+    [ -n "$_mine" ] || return 0
+    local _id="${_mine% *}"
+    local _count="${_mine#* }"
+    [ "$_count" -ge 2 ] || return 0
+    local _bytes="$(/usr/bin/stat -L -f '%z' "$_self" 2>/dev/null)"
+    # The recorded files of the same size that still exist, as arguments for one helper run. They
+    # replace the positional parameters, so <path> is $_self from here on.
+    set --
+    local _candidate
+    if [ -f "$GGUF_HASH_INDEX" ]; then
+        while IFS= read -r _candidate; do
+            [ -n "$_candidate" ] && [ -f "$_candidate" ] && set -- "$@" "$_candidate"
+        done <<EOF
+$(GGUF_RECORD_PATH="$_self" GGUF_RECORD_BYTES="$_bytes" /usr/bin/awk -F'\t' '
+    $2 == ENVIRON["GGUF_RECORD_BYTES"] && $5 != ENVIRON["GGUF_RECORD_PATH"] { print $5 }' \
+    "$GGUF_HASH_INDEX" | /usr/bin/sort -u)
+EOF
+    fi
+    local _found=""
+    if [ $# -gt 0 ]; then
+        local _tab="$(printf '\t')"
+        local _cid _ccount _cpath
+        while IFS="$_tab" read -r _cid _ccount _cpath; do
+            [ "$_cid" = "$_id" ] || continue
+            printf '%s\n' "$_cpath"
+            _found="1"
+        done <<EOF
+$(file_identity clones "$@")
+EOF
+    fi
+    [ -n "$_found" ] || printf '?\n'
+}
+
+# ── Find Identical Files (the picker's square.on.square button) ───────────────
+# aichat.select.local.model.identical.sh runs it; aichat.select.local.model.identical.stop.sh
+# stops it. The pasteboard names they share, per window: the run's start stamp, the Stop request,
+# and the pid of the hashing helper.
+identical_running_key() { printf 'aichatv2_identical_running_%s\n' "$1"; }
+identical_stop_key()    { printf 'aichatv2_identical_stop_%s\n' "$1"; }
+identical_pid_key()     { printf 'aichatv2_identical_pid_%s\n' "$1"; }
+
+# gguf_identical_listing -> "<device> TAB <bytes> TAB <real path>" for every .gguf under the model
+# folders, each file once. Real paths, because a huggingface_hub snapshot entry is a link to a
+# file in the repository's blobs folder: replacing the link would leave that file, and its
+# space, where it was. Two links to one file are one file. A path holding a tab or a newline is
+# left out (gguf_path_recordable).
+gguf_identical_listing() {
+    local _roots="$(model_scan_roots)"
+    local _root _real
+    printf '%s\n' "$_roots" | while IFS= read -r _root; do
+        [ -d "$_root" ] || continue
+        /usr/bin/find -L "$_root" -name '*.gguf' -type f -exec /bin/realpath {} + 2>/dev/null
+    done | /usr/bin/sort -u | while IFS= read -r _real; do
+        [ -f "$_real" ] || continue
+        gguf_path_recordable "$_real" || continue
+        /usr/bin/stat -f '%d%t%z%t%N' "$_real" 2>/dev/null
+    done
 }
