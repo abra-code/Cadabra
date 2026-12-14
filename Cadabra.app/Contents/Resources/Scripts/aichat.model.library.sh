@@ -8,6 +8,8 @@
 [ -n "${__AICHAT_MODEL_LIB:-}" ] && return 0
 __AICHAT_MODEL_LIB=1
 source "$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/aichat.library.sh"
+# Identical GGUF files stored once (checksum record, clones); its finder walks model_scan_roots.
+source "$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/aichat.model.sharing.library.sh"
 
 # ── Engine detection and per-engine model facts ───────────────────────────────
 # The app drives three engines from one picker, so exactly ONE place decides what a path IS;

@@ -216,6 +216,7 @@ ${warn}Best for short, bounded work - quick questions, summaries, rewriting. For
     size_note=""
     # Flags only when the model carries its own MTP head (gguf_mtp_args); drives the MTP row below.
     mtp_args=""
+    shared_row=""
     if [ "$engine" = "gguf" ]; then
         split_count="$(gguf_split_count "$selected_path")"
         [ -n "$split_count" ] && size_note=" in ${split_count} files"
@@ -230,6 +231,20 @@ ${warn}Best for short, bounded work - quick questions, summaries, rewriting. For
             size_note="${size_note}, about ${memory_gb} GB in memory"
         fi
         mtp_args="$(gguf_mtp_args "$selected_path")"
+        # Files stored once with another model's identical file (aichat.model.sharing.library.sh).
+        # Finder counts each name at full size, so this is the one place that says the space is
+        # used once. A record lookup, no hashing.
+        while IFS= read -r info_part; do
+            [ -n "$info_part" ] || continue
+            info_other="$(gguf_shared_with "$info_part" | /usr/bin/head -n 1)"
+            [ -n "$info_other" ] || continue
+            info_part_bytes=$(/usr/bin/stat -f%z -L "$info_part" 2>/dev/null)
+            case "$info_part_bytes" in ''|*[!0-9]*) info_part_bytes=0 ;; esac
+            shared_row="${shared_row}**Shared:**   $(format_bytes "$info_part_bytes") stored once with $(gguf_model_name "$info_other")${br}
+"
+        done <<EOF_PARTS
+$(gguf_part_paths "$selected_path")
+EOF_PARTS
     fi
     mtp_row=""
     if [ -n "$mtp_args" ]; then
@@ -239,7 +254,7 @@ ${warn}Best for short, bounded work - quick questions, summaries, rewriting. For
     info="**Model:**    ${filename}${br}
 **Engine:**   ${engine_label}${br}
 **Size:**     ${size_gb} GB${size_note}${br}
-**Tools:**    ${tools_label}${br}
+${shared_row}**Tools:**    ${tools_label}${br}
 ${mtp_row}**Source:**   ${source_label}${br}
 **Modified:** ${modified}${br}
 **Path:**     ${selected_path}${br}"

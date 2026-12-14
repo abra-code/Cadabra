@@ -356,6 +356,33 @@ $selected_path"
   (${size_fmt} in all)"
     fi
 
+    # A file stored once with another model's identical file (aichat.model.sharing.library.sh)
+    # frees no space while that one stays; the other keeps working. Said here, so the size above
+    # is not read as space coming back.
+    local shared_lines=""
+    local shared_bytes=0
+    local _other _other_name _part_bytes
+    while IFS= read -r _part; do
+        [ -n "$_part" ] || continue
+        _other="$(gguf_shared_with "$_part" | /usr/bin/head -n 1)"
+        [ -n "$_other" ] || continue
+        _part_bytes=$(/usr/bin/stat -f%z -L "$_part" 2>/dev/null)
+        case "$_part_bytes" in ''|*[!0-9]*) _part_bytes=0 ;; esac
+        shared_bytes=$((shared_bytes + _part_bytes))
+        _other_name="$(gguf_model_name "$_other")"
+        shared_lines="${shared_lines}  ${_part##*/} is stored once with ${_other_name}
+"
+    done <<< "$model_files"
+    if [ -n "$shared_lines" ]; then
+        local freed_bytes=$((file_size - shared_bytes))
+        [ "$freed_bytes" -lt 0 ] && freed_bytes=0
+        files_text="${files_text}
+
+Deleting frees $(format_bytes "$freed_bytes"), not ${size_fmt}. Shared storage stays with the other model, which keeps working:
+${shared_lines%
+}"
+    fi
+
     local visible_count visible_sole_match
     read -r visible_count visible_sole_match <<< "$(count_visible_items "$parent_dir")"
 
@@ -454,6 +481,8 @@ Please try again."
     # sitting in blobs/. Without this the delete reports success, frees nothing, and the repo
     # drops out of the picker - so the stranded GBs become invisible as well as unreclaimed.
     hf_reclaim_after_delete "$parent_dir"
+    # The checksum record forgets the files that are gone (aichat.model.sharing.library.sh).
+    gguf_hash_prune
 
     echo "Deleted successfully"
     return 0

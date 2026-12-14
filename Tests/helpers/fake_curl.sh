@@ -26,6 +26,10 @@
 #   etag     the ETag to declare (default: a constant derived from the name). The applet
 #            resumes a staging file only against the revision it came from, so changing this
 #            between invocations is how a test says "the file was re-uploaded".
+#   sha256   the checksum to declare as X-Linked-Etag, the header Hugging Face sends it in
+#            (default: none, so the header is absent). The applet clones a part it already
+#            has under another name instead of fetching it, and checks a fetched file against
+#            this value.
 #   refuse_resume
 #            non-empty: any invocation carrying -C - writes nothing and exits 33, the way a
 #            server with no byte-range support answers. Its own branch in the applet, and the
@@ -108,6 +112,8 @@ if [ "$head_mode" = "1" ]; then
     printf 'HTTP/1.1 200 OK\r\n'
     printf 'Content-Length: %s\r\n' "$size"
     printf 'ETag: "%s"\r\n' "$etag"
+    sha="$(cfg sha256)"
+    [ -n "$sha" ] && printf 'X-Linked-Etag: "%s"\r\n' "$sha"
     printf '\r\n'
     exit "$rc"
 fi

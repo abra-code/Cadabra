@@ -288,9 +288,11 @@ transfer_file() {
 }
 
 # fetch_verified <url> <final> <expected-bytes|""> <identity|""> <base-done> <grand-total|"">
+#                [sha256]
 #
 # The whole staged transfer: resume what is there and is provably the same revision, fetch what
-# is not, verify, rename. 0 when <final> is on disk and whole. On failure it sets $fetch_detail
+# is not, verify, rename. With a checksum, the finished file must also have it: a size check
+# cannot see bytes damaged in transit, or a resume spliced onto the wrong prefix. 0 when <final> is on disk and whole. On failure it sets $fetch_detail
 # to a phrase for the info pane and returns non-zero, LEAVING the staging file in place so the
 # next attempt resumes rather than restarts.
 fetch_verified() {
@@ -339,6 +341,23 @@ fetch_verified() {
         fi
     fi
 
+    # The checksum, only for a file of the declared size: a wrong size is commit_part's to
+    # report, and needs no seconds of hashing to see. A mismatch drops the bytes, since resuming
+    # from a wrong file can only produce another one.
+    local have_bytes
+    have_bytes=$(/usr/bin/stat -f%z -L "$part" 2>/dev/null || echo 0)
+    if [ -n "$7" ] && { [ -z "$3" ] || [ "$have_bytes" = "$3" ]; }; then
+        "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Checking ${2##*/} against the checksum Hugging Face published…"
+        local got_sha
+        got_sha="$(gguf_sha256 "$part")"
+        if [ "$got_sha" != "$7" ]; then
+            echo "checksum mismatch on $part: got '$got_sha', expected '$7'"
+            part_drop "$part"
+            fetch_detail="the download did not match the checksum Hugging Face published"
+            return 1
+        fi
+    fi
+
     local commit_rc
     commit_part "$part" "$2" "$3"
     commit_rc=$?
@@ -351,6 +370,36 @@ fetch_verified() {
         return "$commit_rc"
     fi
     pb_set "$PB_DL_PARTIAL" ""
+    return 0
+}
+
+# share_part <source> <final> <expected-bytes> <sha256> -> 0 when <final> is in place as a clone
+# of <source>, which has the same contents (aichat.model.sharing.library.sh). Staged and
+# committed like a download, so a failure leaves nothing at the model's name. 1 when the source
+# no longer has the recorded contents or the clone fails; the caller then downloads the part.
+share_part() {
+    local part="${2}.part"
+    # Asked again now: the record vouched for the source when the plan was made, and a file can
+    # change in the seconds between.
+    local source_sha="$(gguf_hash_recorded "$1")"
+    if [ "$source_sha" != "$4" ]; then
+        echo "share: $1 no longer has the recorded checksum"
+        return 1
+    fi
+    part_drop "$part"
+    /bin/mkdir -p "$(/usr/bin/dirname "$2")"
+    gguf_clone_file "$1" "$part"
+    local clone_rc=$?
+    if [ "$clone_rc" -ne 0 ]; then
+        echo "share: clone of $1 failed"
+        part_drop "$part"
+        return 1
+    fi
+    commit_part "$part" "$2" "$3"
+    local commit_rc=$?
+    [ "$commit_rc" -eq 0 ] || return 1
+    gguf_hash_record "$4" "$2" 1
+    gguf_hash_record "$4" "$1" 1
     return 0
 }
 
@@ -384,8 +433,10 @@ download_gguf() {
 
     # Probe size AND identity of every part, one request each. The ETag is what lets a leftover
     # staging file be resumed against the revision it actually came from - see prepare_part.
-    # The results go into plan, one "<size><TAB><etag><TAB><part>" line per part (the part last,
-    # since it is the one field that can hold a space; "-" for a size or ETag not declared).
+    # The results go into plan, one "<size><TAB><etag><TAB><sha256><TAB><source><TAB><part>" line
+    # per part. The part is last, since it is the one field from the server that can hold a
+    # space; <source> is a file already on this Mac with the same contents, or "-", like a size,
+    # ETag or checksum not declared.
     "$dialog_tool" "$window_uuid" $DOWNLOAD_BTN_ID omc_disable
     "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Checking download size…"
     local tab="$(printf '\t')"
@@ -394,7 +445,8 @@ download_gguf() {
     local sizes_known=1
     local missing_bytes=0
     local missing_files=0
-    local part part_enc part_url headers probe_rc part_bytes part_id have
+    local part part_enc part_url headers probe_rc part_bytes part_id part_sha part_source have
+    local needs_part
     local probe_index=0
     while IFS= read -r part; do
         [ -n "$part" ] || continue
@@ -419,7 +471,12 @@ download_gguf() {
             | /usr/bin/awk '/^[Cc]ontent-[Ll]ength:/{len=$2} END{print len}')"
         part_id="$(printf '%s\n' "$headers" \
             | /usr/bin/awk '/^[Ee][Tt]ag:/{tag=$2} END{print tag}' | /usr/bin/tr -d '"')"
-        echo "Part ${part}: bytes '${part_bytes}'  etag: '${part_id}'"
+        # The file's SHA-256 checksum, which Hugging Face sends as X-Linked-Etag (see
+        # aichat.model.sharing.library.sh). Anything that is not a checksum is ignored.
+        part_sha="$(printf '%s\n' "$headers" \
+            | /usr/bin/awk '/^[Xx]-[Ll]inked-[Ee][Tt]ag:/{tag=$2} END{print tag}' | /usr/bin/tr -d '"')"
+        gguf_is_sha256 "$part_sha" || part_sha=""
+        echo "Part ${part}: bytes '${part_bytes}'  etag: '${part_id}'  sha256: '${part_sha}'"
         if stop_requested; then stop_exit "cancelled during size probe"; fi
 
         # An unknown size is normalized to empty, which is what tells prepare_part it has
@@ -437,20 +494,39 @@ download_gguf() {
         #
         # With no declared length there is nothing to compare, so an existing file is taken at
         # face value - the old behavior, kept for the case where it is the only behavior available.
+        needs_part=0
         if [ -f "${hf_cache}/${part}" ]; then
             have=$(/usr/bin/stat -f%z -L "${hf_cache}/${part}" 2>/dev/null || echo 0)
             if [ -n "$part_bytes" ] && [ "$have" != "$part_bytes" ]; then
                 echo "cached ${part} is $have bytes, server says $part_bytes - fetching it again"
-                missing_files=$((missing_files + 1))
-                missing_bytes=$((missing_bytes + part_bytes))
+                needs_part=1
             fi
         else
-            missing_files=$((missing_files + 1))
-            [ -n "$part_bytes" ] && missing_bytes=$((missing_bytes + part_bytes))
+            needs_part=1
         fi
-        # "-" stands for an unknown size or ETag. An empty field cannot be written: a tab is
-        # whitespace to read, so two tabs in a row read as one and every later field shifts.
-        plan="${plan}${part_bytes:--}${tab}${part_id:--}${tab}${part}
+
+        # A part this Mac already has under another name, in another model, is cloned rather
+        # than downloaded (aichat.model.sharing.library.sh): no transfer and no disk space. It
+        # costs no space, so it is left out of the disk preflight below. If the clone fails
+        # after all, the part is downloaded; the preflight did not count it, and a download
+        # that then runs out of space fails resumably, like any other.
+        part_source=""
+        if [ "$needs_part" = 1 ]; then
+            missing_files=$((missing_files + 1))
+            if [ -n "$part_sha" ] && [ -n "$part_bytes" ]; then
+                "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Checking whether ${part##*/} is already on this Mac…"
+                part_source="$(gguf_find_identical "$part_sha" "$part_bytes" "${hf_cache}/${part}")"
+            fi
+            if [ -n "$part_source" ]; then
+                echo "identical to ${part_source} - will share its storage"
+            elif [ -n "$part_bytes" ]; then
+                missing_bytes=$((missing_bytes + part_bytes))
+            fi
+        fi
+        # "-" stands for an unknown size, ETag, checksum or source. An empty field cannot be
+        # written: a tab is whitespace to read, so two tabs in a row read as one and every later
+        # field shifts.
+        plan="${plan}${part_bytes:--}${tab}${part_id:--}${tab}${part_sha:--}${tab}${part_source:--}${tab}${part}
 "
     done <<EOF
 $parts
@@ -506,10 +582,13 @@ macOS needs free space for swap files and system caches. Free up space and try a
     local base_done=0
     local index=0
     local fetch_rc
-    while IFS="$tab" read -r part_bytes part_id part; do
+    local share_rc
+    while IFS="$tab" read -r part_bytes part_id part_sha part_source part; do
         [ -n "$part" ] || continue
         [ "$part_bytes" = "-" ] && part_bytes=""
         [ "$part_id" = "-" ] && part_id=""
+        [ "$part_sha" = "-" ] && part_sha=""
+        [ "$part_source" = "-" ] && part_source=""
         index=$((index + 1))
         if stop_requested; then stop_exit "stopped before $part"; fi
 
@@ -524,6 +603,18 @@ macOS needs free space for swap files and system caches. Free up space and try a
             fi
         fi
 
+        if [ -n "$part_source" ]; then
+            "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "${part##*/} is already on this Mac, in $(/usr/bin/basename "$part_source"). Sharing its storage instead of downloading it…"
+            share_part "$part_source" "${hf_cache}/${part}" "$part_bytes" "$part_sha"
+            share_rc=$?
+            if [ "$share_rc" -eq 0 ]; then
+                echo "shared: $part with $part_source"
+                base_done=$((base_done + ${part_bytes:-0}))
+                continue
+            fi
+            echo "could not share $part with $part_source - downloading it instead"
+        fi
+
         if [ "$part_count" -gt 1 ]; then
             "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Downloading ${part} (part ${index} of ${part_count}) from Hugging Face..."
         else
@@ -531,8 +622,13 @@ macOS needs free space for swap files and system caches. Free up space and try a
         fi
         part_enc="$(printf '%s' "$part" | /usr/bin/sed 's/%/%25/g; s/ /%20/g; s/#/%23/g; s/?/%3F/g')"
         fetch_verified "https://huggingface.co/${repo_id}/resolve/main/${part_enc}" \
-            "${hf_cache}/${part}" "$part_bytes" "$part_id" "$base_done" "$grand_total"
+            "${hf_cache}/${part}" "$part_bytes" "$part_id" "$base_done" "$grand_total" "$part_sha"
         fetch_rc=$?
+        # Recorded once it is in place and checked, so the next model that has this file as a
+        # part can share it.
+        if [ "$fetch_rc" = 0 ] && [ -n "$part_sha" ]; then
+            gguf_hash_record "$part_sha" "${hf_cache}/${part}" 0
+        fi
 
         if stop_requested; then stop_exit "stopped during download"; fi
 
@@ -543,14 +639,20 @@ macOS needs free space for swap files and system caches. Free up space and try a
             # so selecting Download again picks up where this left off. The old code deleted it
             # and sent the user back to zero bytes. Parts already finished stay too, and a split
             # model with a part missing is not listed as a model meanwhile.
+            # Unless the bytes were wrong (a size or checksum that did not match), which are
+            # dropped: resuming from them could only produce another wrong file.
+            local retry_text="What was downloaded is kept - select Download again to resume. Check your internet connection and try again."
+            if [ ! -f "${hf_cache}/${part}.part" ]; then
+                retry_text="Select Download again to start this file over."
+            fi
             if [ "$part_count" -gt 1 ]; then
                 "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Download failed on part ${index} of ${part_count} (${fetch_detail}).
 
-What was downloaded is kept - select Download again to resume. Check your internet connection and try again."
+${retry_text}"
             else
                 "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Download failed (${fetch_detail}).
 
-What was downloaded is kept - select Download again to resume. Check your internet connection and try again."
+${retry_text}"
             fi
             exit 1
         fi
