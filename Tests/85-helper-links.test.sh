@@ -74,9 +74,11 @@ check "  and is made for an MTP head it lacks"     "1" "$(fact "$FABLE" mtp_miss
 links set "$FABLE" table "$TABLE_OK"
 check "after linking: it needs none"               "0" "$(fact "$FABLE" needs_table)"
 check "  and counts the table's size"              "$(/usr/bin/stat -f%z "$TABLE_OK")" "$(fact "$FABLE" helper_bytes)"
+check "  and names the file that holds it"         "$TABLE_OK" "$(fact "$FABLE" table_file)"
 check "the launch is given the file"               "$TABLE_OK" "$(cad_model_call gguf_helper_files "$FABLE")"
 links set "$FABLE" mtp "$MTP_OK"
 check "a linked MTP head turns MTP on"             "1 0" "$(fact "$FABLE" mtp) $(fact "$FABLE" mtp_missing)"
+check "  and is named as its MTP file"             "$MTP_OK" "$(fact "$FABLE" mtp_file)"
 check "the relaunch without MTP leaves the head out" "$TABLE_OK" \
     "$(LAUNCH_SKIP_MTP=true cad_model_call gguf_helper_files "$FABLE")"
 # Two windows that write at once both keep their change (the store is locked from read to save).
@@ -139,6 +141,8 @@ check "  and how to fix it"                "1" "$(cad_has "$(ui_value "$LM_INFO_
 check "Continue stays off"                 "0" "$(ui_enabled "$LM_LOAD_BUTTON_ID")"
 pick "$MODELS/base/Base-00001-of-00002.gguf"
 check "a whole model shows no rows"        "0 0" "$(shown 61) $(shown 63)"
+check "  and the path of its table, in part 2" "1" "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "**Table path:** $TABLE_OK")"
+check "  and no MTP path, as it has no MTP head" "0" "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "**MTP path:**")"
 check "  and the last model's two rows are removed" "2" "$(ui_calls 'omc_remove_element')"
 
 section "choosing a table links it, and the list comes back with the model selected"
@@ -154,6 +158,8 @@ check "the model is selected again"        "1" "$(ui_calls 'omc_select_row_with_
 check "its row has no warning now"         "g.square" \
     "$(ui_rows "$LM_TABLE_ID" | /usr/bin/awk -F'\t' -v p="$FABLE" '$5 == p { print $1 }')"
 check "Model Info names the table"         "1" "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "**Embedding table:** Base part 2")"
+check "  and gives its path after the model's" "1" "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "$FABLE  
+**Table path:** $TABLE_OK")"
 check "Continue is back"                   "1" "$(ui_enabled "$LM_LOAD_BUTTON_ID")"
 check "the Picker shows the link"          "$TABLE_OK" "$(ui_value 62)"
 

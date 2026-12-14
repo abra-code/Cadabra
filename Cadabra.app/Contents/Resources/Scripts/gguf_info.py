@@ -22,10 +22,12 @@ Usage:
   mtp_missing=1|0      the model is made for an MTP head (nextn_predict_layers above 0) that
                        none of its parts holds
   helper_bytes=N       the size of the linked helper files read with it (--links), 0 for none
+  table_file=PATH      the file holding the per-layer table, when it is not the model's first
+                       file (a later part, or a linked file); empty otherwise
+  mtp_file=PATH        the same for the MTP head
 
 When a part cannot be read, every fact takes its safe value (false, 0, 0, empty, empty, model, 0, 0,
-0)
-and the reason goes to stderr: an unreadable model is sized by its files, offered no tools,
+0, empty, empty) and the reason goes to stderr: an unreadable model is sized by its files, offered no tools,
 launched without MTP and listed as a model, so llama-server's own message explains a failed
 launch. The status is 0 either way.
 
@@ -383,14 +385,15 @@ def fits(role, model_paths, candidates):
 
 
 def linked_helpers(store, model):
-    """The headers of the helper files linked to model that can be read, and their total size."""
+    """The paths and headers of the helper files linked to model that can be read, and their
+    total size."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import helper_links
     headers = []
     size = 0
     for path in helper_links.usable_helpers(store, model):
         try:
-            headers.append(read_header(path))
+            headers.append((path, read_header(path)))
             size += os.stat(path).st_size
         except Exception as e:
             print("gguf_info: linked %s: %s" % (path, e), file=sys.stderr)
@@ -401,10 +404,12 @@ def facts(paths, store=None):
     headers = [read_header(p) for p in paths]
     if not headers:
         raise ValueError("no model given")
+    files = list(paths)
     helper_bytes = 0
     if store:
         linked, helper_bytes = linked_helpers(store, paths[0])
-        headers += linked
+        files += [path for path, _ in linked]
+        headers += [header for _, header in linked]
     first = headers[0].metadata
     template = ""
     for h in headers:
@@ -429,12 +434,24 @@ def facts(paths, store=None):
         ("mtp_missing", "1" if role == "model" and mtp_layers(headers[0]) > 0
          and not any(has_mtp_tensors(h) for h in headers) else "0"),
         ("helper_bytes", str(helper_bytes)),
+        ("table_file", file_holding(files, headers, lambda h: TABLE_TENSOR in h.shapes)),
+        ("mtp_file", file_holding(files, headers, has_mtp_tensors)),
     ]
+
+
+def file_holding(files, headers, test):
+    """The file whose header passes test, when it is not the model's own first file (a later
+    part of a split model, or a linked helper); otherwise empty. Printable only: a newline in a
+    path would add lines to the key=value output."""
+    for path, header in zip(files[1:], headers[1:]):
+        if test(header):
+            return path if path.isprintable() else ""
+    return ""
 
 
 SAFE_FACTS = [("tools", "false"), ("lazy_bytes", "0"), ("mtp", "0"),
               ("arch", ""), ("context_length", ""), ("role", "model"), ("needs_table", "0"), ("mtp_missing", "0"),
-              ("helper_bytes", "0")]
+              ("helper_bytes", "0"), ("table_file", ""), ("mtp_file", "")]
 
 
 def one_line(value):

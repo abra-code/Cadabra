@@ -301,8 +301,17 @@ EOF_PARTS
     table_row=""
     table_note=""
     helper_mtp_row=""
+    helper_paths=""
     needs_table=0
     if [ "$engine" = "gguf" ]; then
+        # After Path, the files the table and the MTP head load from, when they are not the
+        # model's own first file: a later part of a split download, or a linked file.
+        helper_file="$(gguf_info_fact "$selected_path" table_file)"
+        [ -n "$helper_file" ] && helper_paths="${helper_paths}${br}
+**Table path:** ${helper_file}"
+        helper_file="$(gguf_info_fact "$selected_path" mtp_file)"
+        [ -n "$helper_file" ] && helper_paths="${helper_paths}${br}
+**MTP path:**   ${helper_file}"
         if gguf_needs_table "$selected_path"; then
             needs_table=1
             "$dialog_tool" "$window_uuid" $LOAD_BUTTON_ID omc_disable
@@ -329,7 +338,7 @@ EOF_PARTS
 ${shared_row}${table_row}**Tools:**    ${tools_label}${br}
 ${mtp_row}${helper_mtp_row}**Source:**   ${source_label}${br}
 **Modified:** ${modified}${br}
-**Path:**     ${selected_path}${br}"
+**Path:**     ${selected_path}${helper_paths}${br}"
 
     # Decode the acronyms in the filename (size, quant, Instruct, context, …).
     # Separate with a blank-looking gap line. A real blank line can't be used: this
