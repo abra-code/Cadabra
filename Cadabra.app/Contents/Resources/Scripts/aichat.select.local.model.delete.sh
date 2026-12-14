@@ -383,6 +383,29 @@ ${shared_lines%
 }"
     fi
 
+    # A file another model loads beside its own (a linked helper, helper_links.py): that model
+    # stops loading, and says so in Model Info, until another file is linked.
+    local linked_lines=""
+    local _users _user
+    while IFS= read -r _part; do
+        [ -n "$_part" ] || continue
+        _users="$(helper_links users "$_part" 2>/dev/null)"
+        while IFS= read -r _user; do
+            [ -n "$_user" ] || continue
+            linked_lines="${linked_lines}  $(model_display_label "$_user") loads ${_part##*/} and will stop loading
+"
+        done <<< "$_users"
+    done <<< "$model_files"
+    local linked_note=""
+    if [ -n "$linked_lines" ]; then
+        linked_note="
+
+Linked to another model as a helper file:
+${linked_lines%
+}"
+        files_text="${files_text}${linked_note}"
+    fi
+
     local visible_count visible_sole_match
     read -r visible_count visible_sole_match <<< "$(count_visible_items "$parent_dir")"
 
@@ -423,7 +446,7 @@ The parent folder \"${folder_name}\" contains other files and will not be remove
             --title "Delete Model File?" \
             --ok "Delete File" \
             --cancel "Cancel" \
-            "Permanently delete \"${filename}\" (${size_fmt})?
+            "Permanently delete \"${filename}\" (${size_fmt})?${linked_note}
 
 This cannot be undone.
 
@@ -483,6 +506,9 @@ Please try again."
     hf_reclaim_after_delete "$parent_dir"
     # The checksum record forgets the files that are gone (aichat.model.sharing.library.sh).
     gguf_hash_prune
+    # And the model's own links to helper files go with it.
+    helper_links unset "$selected_path" table 2>/dev/null
+    helper_links unset "$selected_path" mtp 2>/dev/null
 
     echo "Deleted successfully"
     return 0

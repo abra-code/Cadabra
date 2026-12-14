@@ -533,7 +533,8 @@ $_parts
 EOF
     [ $# -gt 0 ] || return 0
     # -B: no bytecode written into the signed bundle. -I: nothing from the environment.
-    "$_py" -I -B "$_reader" facts "$@" 2>/dev/null
+    # --links: the helper files linked to the model are read as more of its parts.
+    "$_py" -I -B "$_reader" facts --links "$GGUF_HELPER_LINKS" "$@" 2>/dev/null
 }
 
 # gguf_file_facts <file> -> gguf_info.py's facts of this one file, whatever model it belongs to:
@@ -565,6 +566,10 @@ gguf_info_fact() {
 # 32 GB Mac. The file size is still what the picker shows and what a download or delete counts.
 gguf_memory_bytes() {
     local _total="$(gguf_model_bytes "$1")"
+    # The helper files linked to the model load with it, and lazy_bytes counts a linked table.
+    local _helpers="$(gguf_info_fact "$1" helper_bytes)"
+    case "$_helpers" in ''|*[!0-9]*) _helpers=0 ;; esac
+    _total=$((_total + _helpers))
     local _lazy="$(gguf_info_fact "$1" lazy_bytes)"
     case "$_lazy" in ''|*[!0-9]*) _lazy=0 ;; esac
     if [ "$_lazy" -gt "$_total" ]; then
@@ -611,10 +616,98 @@ gguf_helper_role() {
     esac
 }
 
+# Which helper file each model loads beside its own, as the user linked them (helper_links.py
+# says what the store holds). gguf_info_facts reads a linked file as one more part of the model,
+# so a model linked to its table no longer needs one, and the launch passes it with --shard.
+GGUF_HELPER_LINKS="$HOME/Library/Application Support/Cadabra/helper-links.json"
+
+# helper_links <command> <args...> -> runs helper_links.py on the store. Nothing, and status 1,
+# when it cannot run.
+helper_links() {
+    local _py="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
+    local _tool="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/helper_links.py"
+    if [ ! -x "$_py" ] || [ ! -f "$_tool" ]; then
+        return 1
+    fi
+    "$_py" -I -B "$_tool" --store "$GGUF_HELPER_LINKS" "$@"
+}
+
+# gguf_helper_files <model> -> the usable helper files linked to <model>, one path per line.
+# Without the MTP head for the relaunch without MTP (LAUNCH_SKIP_MTP, aichat.server.library.sh),
+# which is then the launch the model had before the head was linked.
+gguf_helper_files() {
+    if [ "$LAUNCH_SKIP_MTP" = "true" ]; then
+        helper_links get "$1" 2>/dev/null | /usr/bin/awk -F'\t' '$1 != "mtp"' | /usr/bin/cut -f2-
+        return 0
+    fi
+    helper_links get "$1" 2>/dev/null | /usr/bin/cut -f2-
+}
+
+# gguf_helper_candidates <model> <role> -> the GGUF files under the model folders that can serve
+# <model> as its <role> (gguf_info.py fits: the shapes llama.cpp requires), one path per line.
+# The model's own parts are not candidates. Reads every other file's header once.
+gguf_helper_candidates() {
+    local _py="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
+    local _reader="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/gguf_info.py"
+    if [ ! -x "$_py" ] || [ ! -f "$_reader" ]; then
+        return 0
+    fi
+    local _model="$1"
+    local _role="$2"
+    local _parts="$(gguf_part_paths "$_model")"
+    local _files
+    _files="$(model_scan_roots | while IFS= read -r _root; do
+        [ -d "$_root" ] && /usr/bin/find -L "$_root" -name '*.gguf' -type f 2>/dev/null
+    done | /usr/bin/sort -u)"
+    local _file _part
+    set --
+    while IFS= read -r _part; do
+        [ -n "$_part" ] && set -- "$@" "$_part"
+    done <<EOF
+$_parts
+EOF
+    set -- "$@" --
+    while IFS= read -r _file; do
+        [ -n "$_file" ] || continue
+        # llama-server splits a --shard value at its commas (helper_apply refuses such a file).
+        case "$_file" in *,*) continue ;; esac
+        case "
+$_parts
+" in *"
+$_file
+"*) continue ;; esac
+        set -- "$@" "$_file"
+    done <<EOF
+$_files
+EOF
+    "$_py" -I -B "$_reader" fits "$_role" "$@" 2>/dev/null
+}
+
+# gguf_helper_fits <model> <role> <file> -> <file> when it can serve <model> as its <role>,
+# nothing otherwise.
+gguf_helper_fits() {
+    local _py="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
+    local _reader="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/gguf_info.py"
+    if [ ! -x "$_py" ] || [ ! -f "$_reader" ]; then
+        return 0
+    fi
+    local _parts="$(gguf_part_paths "$1")"
+    local _role="$2"
+    local _file="$3"
+    local _part
+    set --
+    while IFS= read -r _part; do
+        [ -n "$_part" ] && set -- "$@" "$_part"
+    done <<EOF
+$_parts
+EOF
+    "$_py" -I -B "$_reader" fits "$_role" "$@" -- "$_file" 2>/dev/null
+}
+
 # gguf_role_label <role> -> how the list and Model Info name a helper's role.
 gguf_role_label() {
     case "$1" in
-        table) printf '%s\n' "Lookup table" ;;
+        table) printf '%s\n' "Embedding table" ;;
         mtp)   printf '%s\n' "MTP head" ;;
     esac
 }
@@ -633,14 +726,14 @@ gguf_load_problem() {
     local _role="$(gguf_helper_role "$1")"
     case "$_role" in
         table)
-            printf '"%s" is not a model. It holds the per-layer lookup table that some models load beside their own file, so it cannot be chatted with on its own.\n' "$_name"
+            printf '"%s" is not a model. It holds the per-layer embedding table that some models load beside their own file, so it cannot be chatted with on its own.\n' "$_name"
             return 0 ;;
         mtp)
             printf '"%s" is not a model. It holds a multi-token prediction (MTP) head that a model can load beside its own file to generate faster, so it cannot be chatted with on its own.\n' "$_name"
             return 0 ;;
     esac
     if gguf_needs_table "$1"; then
-        printf '"%s" was published without its per-layer lookup table, and cannot load without one.\n\nSome publishers ship the table as a separate file, often the second part of the base model'"'"'s split download.\n' "$_name"
+        printf '"%s" was published without its per-layer embedding table, and cannot load without one.\n\nThe table comes as a separate GGUF file, often the last part of the base model'"'"'s split download. Choose it under Model Info in Local Models.\n' "$_name"
     fi
 }
 

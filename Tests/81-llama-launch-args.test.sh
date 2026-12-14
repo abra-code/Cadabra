@@ -31,6 +31,9 @@ if [ -x "$LLAMA_SERVER" ]; then
     # The old spelling is the one that broke every copy-load: proof the check above can fail.
     "$LLAMA_SERVER" --no-mmap --version > /dev/null 2>&1
     check "and refuses the old --no-mmap" "1" "$?"
+    # A helper file linked to a model (a lookup table, an MTP head) goes in with --shard.
+    "$LLAMA_SERVER" --shard /nonexistent/helper.gguf --version > /dev/null 2>&1
+    check "llama-server accepts --shard, which loads a linked helper file" "0" "$?"
 else
     # Support/ is not in the repository; a checkout that has not run update-cadabra.sh has no
     # engine to ask. Said rather than skipped in silence.

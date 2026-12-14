@@ -15,6 +15,8 @@
 . "$OMCTEST_TESTS/lib.test.cadabra.sh"
 
 cad_import_ids aichat.select.local.model.selection.changed.sh LM_
+# Model Info's helper rows are inserted at run time, so their ids are not in the window's JSON.
+ui_declare_ids $(for v in HELPER_TABLE_ROW_ID HELPER_TABLE_PICKER_ID HELPER_MTP_ROW_ID HELPER_MTP_PICKER_ID HELPER_TABLE_CHOOSE_ID HELPER_MTP_CHOOSE_ID; do cad_lib_var "$v" aichat.select.local.model.helper.library.sh; echo; done)
 
 PY="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
 MAKE="$OMCTEST_TESTS/helpers/make_gguf.py"
@@ -80,7 +82,7 @@ omc_run aichat.select.local.model.init
 rows="$(ui_rows "$LM_TABLE_ID")"
 row_for() { printf '%s\n' "$rows" | /usr/bin/awk -F'\t' -v p="$1" '$5 == p { print; exit }'; }
 field() { row_for "$1" | /usr/bin/cut -f"$2"; }
-check "the lone table is listed"                "Lookup table: Lone part 2" "$(field "$LONE" 2)"
+check "the lone table is listed"                "Embedding table: Lone part 2" "$(field "$LONE" 2)"
 check "  with the puzzle piece"                 "puzzlepiece.extension" "$(field "$LONE" 1)"
 check "  and no tools mark"                     "" "$(field "$LONE" 3)"
 check "the MTP head is listed"                  "MTP head: mtp-Thing" "$(field "$MTP" 2)"
@@ -104,7 +106,7 @@ check "a helper cannot be continued with"       "0" "$(ui_enabled "$LM_LOAD_BUTT
 check "  nor benchmarked"                       "0" "$(ui_enabled "$LM_BENCH_BTN_ID")"
 check "  but can be deleted"                    "1" "$(ui_enabled "$LM_DELETE_BUTTON_ID")"
 check "Model Info says what it is"              "1" \
-    "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "**Helper:**   Lookup table")"
+    "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "**Helper:**   Embedding table")"
 check "  and that it is not a model"            "1" \
     "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "This file is not a model")"
 pick "$MTP"
@@ -115,13 +117,13 @@ pick "$FABLE"
 check "a model without its table cannot be continued with" "0" "$(ui_enabled "$LM_LOAD_BUTTON_ID")"
 check "  nor benchmarked"                       "0" "$(ui_enabled "$LM_BENCH_BTN_ID")"
 check "Model Info says the table is missing"    "1" \
-    "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "**Lookup table:** missing")"
+    "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "**Embedding table:** missing")"
 check "  and why"                               "1" \
-    "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "published without its per-layer lookup table")"
+    "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "loads only with its embedding table, which was published as a separate GGUF file")"
 pick "$FULL"
 check "a model with its table can be continued with" "1" "$(ui_enabled "$LM_LOAD_BUTTON_ID")"
 check "  and says nothing about a table"        "0" \
-    "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "Lookup table")"
+    "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "Embedding table")"
 
 section "nothing loads them as a chat model"
 chains_reset
@@ -135,7 +137,7 @@ done
 check "Continue on a table explains it is not a model" "1" \
     "$(alerts_mention "Lone-00002-of-00002\" is not a model")"
 check "Continue on the model explains the missing table" "1" \
-    "$(alerts_mention "\"Fable-Q4\" was published without its per-layer lookup table")"
+    "$(alerts_mention "\"Fable-Q4\" was published without its per-layer embedding table")"
 check "Continue on an MTP head explains it"     "1" "$(alerts_mention "\"mtp-Thing\" is not a model")"
 check "nothing was loaded"                      "" "$(/bin/cat "$OMCTEST_UI/chain.log" 2>/dev/null)"
 alerts_reset

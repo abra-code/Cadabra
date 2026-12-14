@@ -90,6 +90,40 @@
       "NAME" : "Cadabra"
     },
     {
+      "COMMAND_ID" : "aichat.select.local.model.helper.table",
+      "EXECUTION_MODE" : "exe_script_file",
+      "NAME" : "Cadabra"
+    },
+    {
+      "COMMAND_ID" : "aichat.select.local.model.helper.mtp",
+      "EXECUTION_MODE" : "exe_script_file",
+      "NAME" : "Cadabra"
+    },
+    {
+      "CHOOSE_FILE_DIALOG" : {
+        "MESSAGE" : "Choose the embedding table GGUF file",
+        "SHOW_INVISIBLE_ITEMS" : true
+      },
+      "COMMAND" : [
+        "#using $OMC_DLG_CHOOSE_FILE_PATH"
+      ],
+      "COMMAND_ID" : "aichat.select.local.model.helper.choose.table",
+      "EXECUTION_MODE" : "exe_script_file",
+      "NAME" : "Cadabra"
+    },
+    {
+      "CHOOSE_FILE_DIALOG" : {
+        "MESSAGE" : "Choose the MTP head GGUF file",
+        "SHOW_INVISIBLE_ITEMS" : true
+      },
+      "COMMAND" : [
+        "#using $OMC_DLG_CHOOSE_FILE_PATH"
+      ],
+      "COMMAND_ID" : "aichat.select.local.model.helper.choose.mtp",
+      "EXECUTION_MODE" : "exe_script_file",
+      "NAME" : "Cadabra"
+    },
+    {
       "COMMAND_ID" : "aichat.select.local.model.browse",
       "EXECUTION_MODE" : "exe_script_file",
       "NAME" : "Cadabra"

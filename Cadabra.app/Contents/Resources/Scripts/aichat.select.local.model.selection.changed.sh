@@ -4,6 +4,7 @@
 
 source "$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/aichat.model.library.sh"
 source "$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/aichat.model.glossary.library.sh"
+source "$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/aichat.select.local.model.helper.library.sh"
 
 TABLE_ID=10
 INFO_TEXT_ID=12
@@ -45,6 +46,10 @@ switch_window_tools() {
 # Column 5 (hidden) holds the full model path - the picker draws four (format icon, Model,
 # tools icon, Size) and carries this one past them. See aichat.select.local.model.init.sh.
 selected_path="$OMC_ACTIONUI_TABLE_10_COLUMN_5_VALUE"
+
+# The helper rows under Model Info show only for a GGUF model that lacks a part or has a link
+# (helper_paint_role, below).
+helper_remove_rows "$window_uuid"
 
 if [ -n "$selected_path" ]; then
     "$dialog_tool" "$window_uuid" $LOAD_BUTTON_ID omc_enable
@@ -220,7 +225,7 @@ ${warn}Best for short, bounded work - quick questions, summaries, rewriting. For
 "
         fi
         case "$helper_role" in
-            table) helper_about="It holds the per-layer lookup table that some models are published without, and load beside their own file. Only such a model uses it; it cannot be chatted with on its own." ;;
+            table) helper_about="It holds the per-layer embedding table that some models are published without, and load beside their own file. Only such a model uses it; it cannot be chatted with on its own." ;;
             *)     helper_about="It holds a multi-token prediction (MTP) head, which a model published without one can load beside its own file to generate faster. It cannot be chatted with on its own." ;;
         esac
         gap=$(printf '\342\240\200')
@@ -290,16 +295,28 @@ $(gguf_part_paths "$selected_path")
 EOF_PARTS
     fi
     # A model published without the lookup table it needs cannot load as it is: no Continue and
-    # no Benchmark, and Model Info says why (gguf_load_problem has the alert's wording).
+    # no Benchmark, and Model Info says why. Linking a table under Model Info fixes it
+    # (aichat.select.local.model.helper.library.sh): the facts then include the linked file, so
+    # needs_table is 0. The same rows link an MTP head to a model made for one it lacks.
     table_row=""
     table_note=""
+    helper_mtp_row=""
     needs_table=0
-    if [ "$engine" = "gguf" ] && gguf_needs_table "$selected_path"; then
-        needs_table=1
-        "$dialog_tool" "$window_uuid" $LOAD_BUTTON_ID omc_disable
-        table_row="**Lookup table:** missing${br}
+    if [ "$engine" = "gguf" ]; then
+        if gguf_needs_table "$selected_path"; then
+            needs_table=1
+            "$dialog_tool" "$window_uuid" $LOAD_BUTTON_ID omc_disable
+        fi
+        helper_paint_role "$window_uuid" "$selected_path" table "$needs_table"
+        [ -n "$HELPER_INFO_ROW" ] && table_row="${HELPER_INFO_ROW}${br}
 "
-        table_note="This model was published without its per-layer lookup table, and cannot load without one. Some publishers ship the table as a separate file, often the second part of the base model's split download."
+        table_note="$HELPER_INFO_NOTE"
+        helper_paint_role "$window_uuid" "$selected_path" mtp "$(gguf_info_fact "$selected_path" mtp_missing)"
+        [ -n "$HELPER_INFO_ROW" ] && helper_mtp_row="${HELPER_INFO_ROW}${br}
+"
+        if [ -n "$HELPER_INFO_NOTE" ]; then
+            table_note="${table_note:+${table_note} }${HELPER_INFO_NOTE}"
+        fi
     fi
     mtp_row=""
     if [ -n "$mtp_args" ]; then
@@ -310,7 +327,7 @@ EOF_PARTS
 **Engine:**   ${engine_label}${br}
 **Size:**     ${size_gb} GB${size_note}${br}
 ${shared_row}${table_row}**Tools:**    ${tools_label}${br}
-${mtp_row}**Source:**   ${source_label}${br}
+${mtp_row}${helper_mtp_row}**Source:**   ${source_label}${br}
 **Modified:** ${modified}${br}
 **Path:**     ${selected_path}${br}"
 

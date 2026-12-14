@@ -1010,16 +1010,26 @@ ${details}"
 # writes the profile. The setting /inference/sandbox turns it off (inference_sandbox_enabled in
 # aichat.library.sh); the checkbox is in Select Local Model.
 
-# llama_sandbox_profile <model_path> <port>  ->  the path of the profile written for this launch.
+# llama_sandbox_profile <model_path> <port> [helper ...]  ->  the path of the profile written for
+# this launch. Each helper is a file linked to the model (gguf_helper_files), which it may read.
 # Non-zero, with the reason on stderr, when it cannot be written: the caller then refuses the
 # launch, since starting the engine unconfined is not what the setting says.
 llama_sandbox_profile() {
     local _python="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
     local _builder="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/inference_sandbox.py"
     local _out="$(cadabra_run_file "llama-sandbox-$2.sb")"
+    local _model="$1"
+    local _port="$2"
+    shift 2
+    local _helper
+    local _helper_args
+    _helper_args=()
+    for _helper in "$@"; do
+        _helper_args+=(--helper "$_helper")
+    done
     "$_python" "$_builder" llama \
         --engine-dir "$OMC_APP_BUNDLE_PATH/Contents/Support/Llama.cpp" \
-        --model "$1" --port "$2" --out "$_out" 1>&2
+        --model "$_model" "${_helper_args[@]}" --port "$_port" --out "$_out" 1>&2
     local _status=$?
     if [ "$_status" -ne 0 ]; then
         return 1
@@ -1256,6 +1266,22 @@ launch_model_on_port() {
         mtp_args="$(gguf_mtp_args "$model_path")"
     fi
     [ -n "$mtp_args" ] && srvlog "LAUNCH mtp model=$LAUNCHED_MODEL_LABEL args=[$mtp_args]"
+    # The helper files linked to the model (a lookup table, an MTP head), each added with --shard.
+    # An array, because a path can hold spaces; bash 3.2 has indexed arrays.
+    local helper_files="$(gguf_helper_files "$model_path")"
+    local helper_file
+    local shard_args
+    shard_args=()
+    local sandbox_helpers
+    sandbox_helpers=()
+    while IFS= read -r helper_file; do
+        [ -n "$helper_file" ] || continue
+        shard_args+=(--shard "$helper_file")
+        sandbox_helpers+=("$helper_file")
+    done <<EOF_HELPERS
+$helper_files
+EOF_HELPERS
+    [ -n "$helper_files" ] && srvlog "LAUNCH helpers model=$LAUNCHED_MODEL_LABEL files=[$(printf '%s' "$helper_files" | /usr/bin/tr '\n' ' ')]"
 
     # Lock across scan + spawn so a concurrent window's launch can't scan a world in
     # which our server doesn't exist yet (and vice versa).
@@ -1272,7 +1298,7 @@ launch_model_on_port() {
     sandboxed="$(inference_sandbox_enabled)"
     if [ "$sandboxed" = "true" ]; then
         local sandbox_profile
-        sandbox_profile="$(llama_sandbox_profile "$model_path" "$port")"
+        sandbox_profile="$(llama_sandbox_profile "$model_path" "$port" "${sandbox_helpers[@]}")"
         local profile_status=$?
         if [ "$profile_status" -ne 0 ] || [ -z "$sandbox_profile" ]; then
             launch_lock_release
@@ -1312,6 +1338,7 @@ To load it without one, turn off \"Run Engine in Sandbox\" in Select Local Model
         --context-shift \
         --sleep-idle-seconds 600 \
         --model "$model_path" \
+        "${shard_args[@]}" \
         --jinja \
         $mtp_args \
         $mem_args > "$server_log" 2>&1 &

@@ -289,3 +289,14 @@ buffer="${buffer}${helper_buffer}"
 if [ -n "$buffer" ]; then
 	printf "%s" "$buffer" | "$dialog_tool" "$window_uuid" $TABLE_ID omc_table_set_rows_from_stdin
 fi
+
+# After a helper was linked or unlinked (aichat.select.local.model.helper.library.sh), the same
+# model is selected again and Model Info repainted: omc_select_row_with_content fires no action,
+# so the selection handler is chained.
+reselect_key="aichatv2_reselect_model_${window_uuid}"
+reselect="$(pb_get "$reselect_key")"
+if [ -n "$reselect" ]; then
+	pb_set "$reselect_key" ""
+	"$dialog_tool" "$window_uuid" $TABLE_ID omc_select_row_with_content "$reselect" 5
+	"$next_command" "$OMC_CURRENT_COMMAND_GUID" "aichat.select.local.model.selection.changed"
+fi

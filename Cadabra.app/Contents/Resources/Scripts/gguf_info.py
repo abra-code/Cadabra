@@ -2,7 +2,11 @@
 """What Cadabra needs to know about a GGUF model, read from its header without loading it.
 
 Usage:
-  gguf_info.py facts <part> [<part> ...]   every part of a split model, first part first
+  gguf_info.py facts [--links STORE] <part> [<part> ...]
+                                           every part of a split model, first part first; with
+                                           --links, the helper files linked to the model too
+  gguf_info.py fits table|mtp <part> [<part> ...] -- <file> [<file> ...]
+                                           the files that can serve the model in that role
   gguf_info.py dump <part> [<part> ...]    every metadata key and tensor, for debugging
 
 "facts" prints one key=value line per fact, always all of them, in this order:
@@ -15,8 +19,12 @@ Usage:
   role=model|table|mtp what the file is: a model, or a helper file another model loads beside
                        its own (see below)
   needs_table=1|0      the model needs a per-layer lookup table that none of its parts holds
+  mtp_missing=1|0      the model is made for an MTP head (nextn_predict_layers above 0) that
+                       none of its parts holds
+  helper_bytes=N       the size of the linked helper files read with it (--links), 0 for none
 
-When a part cannot be read, every fact takes its safe value (false, 0, 0, empty, empty, model, 0)
+When a part cannot be read, every fact takes its safe value (false, 0, 0, empty, empty, model, 0, 0,
+0)
 and the reason goes to stderr: an unreadable model is sized by its files, offered no tools,
 launched without MTP and listed as a model, so llama-server's own message explains a failed
 launch. The status is 0 either way.
@@ -56,11 +64,28 @@ gemma3n when embedding_length_per_layer_input is above 0; any other none, since 
 refuse a model that loads. Without the table, llama-server stops with
 "tensor 'per_layer_token_embd.weight' not found".
 
+Links (helper_links.py): a helper file the user linked to the model is read as one more part of
+it, so a linked table clears needs_table, its size moves to lazy_bytes, and a linked MTP head
+turns mtp on. A linked file that cannot be read is left out, as if unlinked: the model is then
+refused with the reason rather than started with a file llama-server cannot use.
+
+fits: which files can serve a model as its table or its MTP head. llama.cpp checks a tensor's
+shape exactly and refuses any other ("tensor ... has wrong shape"), so the same rule decides here:
+  - table, qwen4exp (and any architecture with ple.* keys): {embedding_length_per_layer_input,
+    rows}, where rows reaches every head's range: at least the largest ple.head_offsets[h] +
+    ple.head_vocab_sizes[h] over the first (ple.ngram_size - 1) * ple.heads_per_ngram heads.
+  - table, gemma4 and gemma3n: exactly {embedding_length_per_layer_input * block_count,
+    vocabulary size}.
+  - mtp: every tensor in the last nextn_predict_layers blocks, and nextn.eh_proj, when present,
+    {2 * embedding_length, embedding_length}.
+A file that cannot be read, or whose role differs, does not fit.
+
 The file is mapped, not read: walking a 250k-entry vocabulary is then a loop over memory rather
 than a quarter-million reads, and none of the tensor data is touched.
 """
 
 import mmap
+import os
 import struct
 import sys
 
@@ -73,14 +98,17 @@ SCALAR_FORMAT = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?",
 INT_TYPES = {0, 1, 2, 3, 4, 5, 10, 11}
 TYPE_STRING = 8
 TYPE_ARRAY = 9
+SHORT_ARRAY = 1024    # integer arrays up to this length keep their elements
 
 
 class Array:
-    """An array value, kept as its element type and length: no fact needs the elements."""
+    """An array value, kept as its element type and length, and the elements of a short integer
+    array (values, else None): the table's fit needs the PLE head offsets and sizes."""
 
-    def __init__(self, elem_type, length):
+    def __init__(self, elem_type, length, values=None):
         self.elem_type = elem_type
         self.length = length
+        self.values = values
 
     def __repr__(self):
         return "array(type %d, %d entries)" % (self.elem_type, self.length)
@@ -136,7 +164,13 @@ def parse(m):
             et = take("I")
             n = take("Q")
             if et in SCALAR_FORMAT:
+                values = None
+                if et in INT_TYPES and n <= SHORT_ARRAY:
+                    values = struct.unpack_from("<%d%s" % (n, SCALAR_FORMAT[et]), m, pos)
                 pos += n * struct.calcsize(SCALAR_FORMAT[et])
+                if pos > len(m):
+                    raise ValueError("truncated array")
+                return Array(et, n, values)
             elif et == TYPE_STRING:
                 for _ in range(n):
                     skip_str()
@@ -245,10 +279,132 @@ def needs_table(headers, arch):
     return width is not None and width > 0
 
 
-def facts(paths):
+def mtp_layers(header):
+    for key, value in header.metadata.items():
+        if key.endswith(".nextn_predict_layers"):
+            count = int_value(value)
+            if count is not None and count > 0:
+                return count
+    return 0
+
+
+def array_values(metadata, key):
+    value = metadata.get(key)
+    return value.values if isinstance(value, Array) and value.values is not None else None
+
+
+def table_fits(model, candidate):
+    """Whether candidate (a header) can serve the model (a list of headers) as its table."""
+    if file_role([candidate]) != "table":
+        return False
+    first = model[0].metadata
+    arch = first.get("general.architecture")
+    if not isinstance(arch, str) or not arch:
+        return False
+    dims = candidate.shapes[TABLE_TENSOR][0]
+    if len(dims) != 2:
+        return False
+    width = int_value(first.get(arch + ".embedding_length_per_layer_input"))
+    if width is None or width <= 0:
+        return False
+    if arch == "qwen4exp" or any(key.startswith(arch + ".ple.") for key in first):
+        ngram = int_value(first.get(arch + ".ple.ngram_size"))
+        per_ngram = int_value(first.get(arch + ".ple.heads_per_ngram"))
+        offsets = array_values(first, arch + ".ple.head_offsets")
+        sizes = array_values(first, arch + ".ple.head_vocab_sizes")
+        if None in (ngram, per_ngram, offsets, sizes) or ngram < 2 or per_ngram < 1:
+            return False
+        heads = (ngram - 1) * per_ngram
+        if len(offsets) < heads or len(sizes) < heads:
+            return False
+        rows = max(offsets[h] + sizes[h] for h in range(heads))
+        return dims[0] == width and dims[1] >= rows
+    if arch in WIDTH_RULE_ARCHS:
+        layers = int_value(first.get(arch + ".block_count"))
+        tokens = first.get("tokenizer.ggml.tokens")
+        if layers is None or not isinstance(tokens, Array):
+            return False
+        return dims == (width * layers, tokens.length)
+    return False
+
+
+def mtp_fits(model, candidate):
+    """Whether candidate (a header) can serve the model (a list of headers) as its MTP head."""
+    if file_role([candidate]) != "mtp":
+        return False
+    first = model[0].metadata
+    arch = first.get("general.architecture")
+    if not isinstance(arch, str) or not arch:
+        return False
+    count = mtp_layers(model[0])
+    blocks = int_value(first.get(arch + ".block_count"))
+    if count <= 0 or blocks is None or blocks < count:
+        return False
+    for _, name in candidate.tensors:
+        index = name.split(".")[1]
+        if not index.isdigit() or not blocks - count <= int(index) < blocks:
+            return False
+    width = int_value(first.get(arch + ".embedding_length"))
+    for name, (dims, _) in candidate.shapes.items():
+        if name.endswith(".nextn.eh_proj.weight") and width is not None and dims != (2 * width, width):
+            return False
+    return True
+
+
+# A helper holds one tensor (a table) or one MTP block's handful; a model holds hundreds. Counted
+# from the first 24 bytes, so a model file is passed over without walking its vocabulary.
+HELPER_MAX_TENSORS = 64
+
+
+def tensor_count(path):
+    with open(path, "rb") as f:
+        head = f.read(24)
+    if len(head) < 24 or head[:4] != b"GGUF":
+        raise ValueError("not a GGUF file")
+    return struct.unpack_from("<Q", head, 8)[0]
+
+
+def fits(role, model_paths, candidates):
+    model = [read_header(p) for p in model_paths]
+    if not model:
+        raise ValueError("no model given")
+    test = table_fits if role == "table" else mtp_fits
+    found = []
+    for path in candidates:
+        try:
+            if tensor_count(path) > HELPER_MAX_TENSORS:
+                continue
+            header = read_header(path)
+        except Exception:
+            continue
+        if test(model, header):
+            found.append(path)
+    return found
+
+
+def linked_helpers(store, model):
+    """The headers of the helper files linked to model that can be read, and their total size."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import helper_links
+    headers = []
+    size = 0
+    for path in helper_links.usable_helpers(store, model):
+        try:
+            headers.append(read_header(path))
+            size += os.stat(path).st_size
+        except Exception as e:
+            print("gguf_info: linked %s: %s" % (path, e), file=sys.stderr)
+    return headers, size
+
+
+def facts(paths, store=None):
     headers = [read_header(p) for p in paths]
     if not headers:
         raise ValueError("no model given")
+    helper_bytes = 0
+    if store:
+        linked, helper_bytes = linked_helpers(store, paths[0])
+        headers += linked
     first = headers[0].metadata
     template = ""
     for h in headers:
@@ -270,11 +426,15 @@ def facts(paths):
         ("context_length", "" if context is None else str(context)),
         ("role", role),
         ("needs_table", "1" if role == "model" and needs_table(headers, arch) else "0"),
+        ("mtp_missing", "1" if role == "model" and mtp_layers(headers[0]) > 0
+         and not any(has_mtp_tensors(h) for h in headers) else "0"),
+        ("helper_bytes", str(helper_bytes)),
     ]
 
 
 SAFE_FACTS = [("tools", "false"), ("lazy_bytes", "0"), ("mtp", "0"),
-              ("arch", ""), ("context_length", ""), ("role", "model"), ("needs_table", "0")]
+              ("arch", ""), ("context_length", ""), ("role", "model"), ("needs_table", "0"), ("mtp_missing", "0"),
+              ("helper_bytes", "0")]
 
 
 def one_line(value):
@@ -297,10 +457,25 @@ def dump(paths):
 
 
 def main(argv):
-    if len(argv) < 1 or argv[0] not in ("facts", "dump"):
+    if len(argv) < 1 or argv[0] not in ("facts", "dump", "fits"):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     mode, paths = argv[0], argv[1:]
+    if mode == "fits":
+        if len(paths) < 3 or paths[0] not in ("table", "mtp") or "--" not in paths:
+            print(__doc__.split("\n\n")[1], file=sys.stderr)
+            return 2
+        split = paths.index("--")
+        try:
+            for path in fits(paths[0], paths[1:split], paths[split + 1:]):
+                print(path)
+        except Exception as e:
+            print("gguf_info: %s" % e, file=sys.stderr)
+            return 1
+        return 0
+    store = None
+    if mode == "facts" and len(paths) >= 2 and paths[0] == "--links":
+        store, paths = paths[1], paths[2:]
     if mode == "dump":
         try:
             dump(paths)
@@ -309,7 +484,7 @@ def main(argv):
             return 1
         return 0
     try:
-        lines = facts(paths)
+        lines = facts(paths, store)
     except Exception as e:                        # the safe values, which cannot break a launch
         print("gguf_info: %s" % e, file=sys.stderr)
         lines = SAFE_FACTS

@@ -215,6 +215,12 @@
                 "foregroundStyle": "secondary"
               }
             }
+          },
+          {
+            "type": "VStack",
+            "id": 60,
+            "properties": { "spacing": 8, "alignment": "leading" },
+            "children": []
           }
         ]
       },

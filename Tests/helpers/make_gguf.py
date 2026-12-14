@@ -3,12 +3,13 @@
 
 Usage: make_gguf.py <out> <data_bytes> <spec> [<spec> ...]
 
-A spec is either a tensor, <name>:<offset>, or a metadata key, @<key>=<type>:<value>, where
+A spec is either a tensor, <name>:<offset> or <name>:<offset>:<dims> (dims as "128x150", the
+first dimension first; one-dimensional of 1 element by default), or a metadata key, @<key>=<type>:<value>, where
 <type> is u32, i32, f32, bool (true/false), str, strs (a string array, values split on ","),
 or i32s (an int32 array, values split on ",").
 
 The file is a valid GGUF header (general.alignment = 32, then the keys given, then the tensors
-as one-dimensional F32) followed by <data_bytes> of tensor data. The data is a hole: the file
+as F32 of the dimensions given) followed by <data_bytes> of tensor data. The data is a hole: the file
 is truncated to its full length, so APFS stores a 5 GiB fixture in a few blocks. Nothing
 reads the data; gguf_info.py sizes each tensor from the gaps between offsets.
 """
@@ -57,14 +58,16 @@ def main(out, data_bytes, specs):
             type_id, value = gguf_value(kind, text)
             kvs.append((key, type_id, value))
         else:
-            name, offset = spec.rsplit(":", 1)
-            tensors.append((name, int(offset)))
+            fields = spec.split(":")
+            dims = [int(d) for d in fields[2].split("x")] if len(fields) == 3 else [1]
+            tensors.append((fields[0], int(fields[1]), dims))
     head = b"GGUF" + struct.pack("<I", 3)
     head += struct.pack("<Q", len(tensors)) + struct.pack("<Q", len(kvs))
     for key, type_id, value in kvs:
         head += gguf_str(key) + struct.pack("<I", type_id) + value
-    for name, offset in tensors:
-        head += gguf_str(name) + struct.pack("<I", 1) + struct.pack("<Q", 1)
+    for name, offset, dims in tensors:
+        head += gguf_str(name) + struct.pack("<I", len(dims))
+        head += b"".join(struct.pack("<Q", d) for d in dims)
         head += struct.pack("<I", 0) + struct.pack("<Q", offset)
     data_start = (len(head) + ALIGN - 1) // ALIGN * ALIGN
     with open(out, "wb") as f:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The sandbox profiles the model engines run under.
 
-    inference_sandbox.py llama --engine-dir DIR --model FILE --port N --out FILE
+    inference_sandbox.py llama --engine-dir DIR --model FILE [--helper FILE ...] --port N --out FILE
 
 mlx-agent's own profile (agent_profile below) is built by acp_transport_json.py, which imports
 this file.
@@ -12,6 +12,8 @@ Seatbelt's policy language for /usr/bin/sandbox-exec, lets it:
 - read the model file, under the path it was given and under its real path (a Hugging Face
   snapshot entry is a link into the repository's blobs folder), and the other parts of a model
   split into several files;
+- read each helper file the model is linked to (--helper: a lookup table or MTP head that
+  llama-server adds with --shard), under its path and its real path;
 - use the GPU: the two driver connections Metal opens on Apple silicon, Metal's three cache
   folders, and leave to hand its separate compiler service access to those caches and to the
   engine's folder;
@@ -120,11 +122,22 @@ def model_rules(model):
     return lines
 
 
-def llama_profile(engine_dir, model, port, cache_dir):
+def helper_rules(helpers):
+    """Read rules for the helper files: each under the path given and its real path."""
+    lines = []
+    for helper in helpers:
+        for path in dict.fromkeys((helper, os.path.realpath(helper))):
+            lines.append("(allow file-read* (literal %s))" % quoted(path))
+    return ["; the model's helper files"] + lines if lines else []
+
+
+def llama_profile(engine_dir, model, port, cache_dir, helpers=()):
     lines = ["(version 1)", "(deny default)", "(debug deny)", '(import "bsd.sb")', "",
              "; the engine's own folder",
              "(allow file-read* process-exec (subpath %s))" % quoted(engine_dir), ""]
     lines += model_rules(model) + [""]
+    if helpers:
+        lines += helper_rules(helpers) + [""]
     lines += gpu_rules(engine_dir, cache_dir) + [""]
     lines += ["; its port of this Mac, and nothing else",
               "(deny network*)",
@@ -281,7 +294,11 @@ def run_llama(options):
     if not 1 <= options.port <= 65535:
         sys.stderr.write("inference_sandbox: the port must be between 1 and 65535\n")
         return 1
-    text = llama_profile(engine_dir, options.model, options.port, user_cache_dir())
+    for helper in options.helper:
+        if not os.path.isabs(helper) or not os.path.isfile(helper):
+            sys.stderr.write("inference_sandbox: a helper must be an existing file with an absolute path\n")
+            return 1
+    text = llama_profile(engine_dir, options.model, options.port, user_cache_dir(), options.helper)
     return 0 if write_profile(options.out, text) else 1
 
 
@@ -291,6 +308,7 @@ def main():
     llama = commands.add_parser("llama", allow_abbrev=False)
     llama.add_argument("--engine-dir", required=True)
     llama.add_argument("--model", required=True)
+    llama.add_argument("--helper", action="append", default=[])
     llama.add_argument("--port", required=True, type=int)
     llama.add_argument("--out", required=True)
     llama.set_defaults(run=run_llama)
