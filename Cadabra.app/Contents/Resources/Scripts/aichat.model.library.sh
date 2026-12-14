@@ -173,8 +173,10 @@ model_display_label() {
 }
 
 # model_short_label <path> -> model_display_label with the publisher prefix dropped:
-# "mlx-community/Qwen3-8B-4bit" -> "Qwen3-8B-4bit". A GGUF filename has no "/" in it, so it
-# comes back unchanged.
+# "mlx-community/Qwen3-8B-4bit" -> "Qwen3-8B-4bit". A GGUF filename has no "/" in it; a split
+# GGUF model loses its part counter instead: "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002" ->
+# "Qwen4-35B-A3B-UD-IQ4_XS". The row stands for the whole model, and the Size column already
+# counts every part; the info pane shows the full name and "in 2 files".
 #
 # The FIRST segment, not everything up to the last one. model_display_label turns every "--"
 # in a cache directory name into a "/", so a repo whose own name contains one - legal, and
@@ -193,6 +195,9 @@ model_display_label() {
 model_short_label() {
 	local label
 	label="$(model_display_label "$1")"
+	case "$1" in
+		*.gguf) label="${label%-[0-9][0-9][0-9][0-9][0-9]-of-[0-9][0-9][0-9][0-9][0-9]}" ;;
+	esac
 	printf '%s\n' "${label#*/}"
 }
 

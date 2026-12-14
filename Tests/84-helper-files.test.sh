@@ -91,6 +91,7 @@ check "the two are the last rows" "2" \
     "$(printf '%s\n' "$rows" | /usr/bin/tail -n 2 | /usr/bin/grep -c '^puzzlepiece.extension	')"
 check "a split model's part 2 belongs to its model" "" "$(row_for "$BASE2")"
 check "  which is listed once, as a model"      "g.square" "$(field "$BASE1" 1)"
+check "  named without its part counter"        "Base" "$(field "$BASE1" 2)"
 check "a lone part with other tensors is not listed" "" "$(row_for "$LONE_MODEL")"
 check "the model without its table is marked"   "exclamationmark.triangle" "$(field "$FABLE" 1)"
 check "  and one with it is not"                "g.square" "$(field "$FULL" 1)"
