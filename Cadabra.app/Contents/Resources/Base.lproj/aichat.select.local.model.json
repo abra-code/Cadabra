@@ -122,7 +122,7 @@
             "type": "Button",
             "id": 26,
             "properties": {
-              "systemImage": "square.on.square",
+              "systemImage": "document.on.document",
               "imageScale": "medium",
               "buttonStyle": "plain",
               "help": "Find identical model files and store them once",
