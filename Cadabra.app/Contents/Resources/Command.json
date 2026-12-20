@@ -4,7 +4,7 @@
       "EXECUTION_MODE" : "exe_script_file",
       "NAME" : "Cadabra",
       "REQUIRED_MAC_OS_MIN_VERSION" : "14.6",
-      "REQUIRED_OMC_VERSION" : "5.1"
+      "REQUIRED_OMC_VERSION" : "6.0"
     },
     {
       "ACTIONUI_WINDOW" : {

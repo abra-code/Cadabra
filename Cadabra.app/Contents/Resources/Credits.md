@@ -3,7 +3,7 @@ Cadabra - macOS app to run large language models locally\
 
 Built with [Command Workshop](https://github.com/abra-code/OMC), a low-code toolkit for creating apps with scripts.
 
-Uses [ActionUI](https://github.com/abra-code/ActionUI), which builds native user interfaces from JSON.
+Uses [ActionUI](https://github.com/abra-code/ActionUI) to build native user interface from JSON.
 
 Cadabra uses llama-server from Llama.cpp:\
 <https://github.com/ggml-org/llama.cpp/>\
