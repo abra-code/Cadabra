@@ -565,10 +565,8 @@ EOF
 # both ends are plister on one file, which is also the only spelling a test can observe: a
 # domain is keyed by uid, so it is the developer's own preferences however $HOME is set.
 #
-# NOTHING HERE MIGRATES THE OLD LOCATION. Cadabra has not shipped, so the only people with a
-# list in the preferences domain are the ones who built it - and carrying a one-time move
-# inside the app would mean shipping it forever, running on every launch, for a case that
-# stops existing at release. Tools/migrate_recent_models.sh does it once, from outside.
+# NOTHING MIGRATES THE OLD LOCATION, on purpose: the list moved before the first release, so only
+# a copy built from source before then can have one there.
 
 CAD_RECENT_MODELS_KEY="recent-models"
 CAD_RECENT_MODELS_MAX=10
