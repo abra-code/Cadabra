@@ -1,5 +1,5 @@
 Cadabra - macOS app to run large language models locally\
-<https://github.com/abra-code/AIChatApp>
+<https://github.com/abra-code/Cadabra>
 
 Built with [Command Workshop](https://github.com/abra-code/OMC), a low-code toolkit for creating apps with scripts.
 
