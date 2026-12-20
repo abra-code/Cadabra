@@ -17,17 +17,11 @@ virtual machine on your Mac
 - **Review and undo.** A snapshot of the project before a session lets you see what the session
   changed and put any of it back.
 
-This repo holds two applets that share a lineage and a codebase, but not a UI:
+Cadabra needs a Mac with Apple silicon and macOS 14.6 or later. The notarized app and its release
+notes are at:<br>
+https://github.com/abra-code/Cadabra/releases/latest
 
-| App | Version | Chat UI | Engines |
-| --- | --- | --- | --- |
-| **Cadabra.app** | 2.1.1 | native (ActionUI Chat) | **MLX** (mlx-agent) + **GGUF** (llama-server), or an external ACP agent |
-| **AIChat.app** | 1.2 | llama.cpp WebUI in a WebKit view | **GGUF** (llama-server) |
-
-Cadabra.app is the current app. AIChat.app 1.2 is kept as the previous generation and still works,
-but the new work happens in Cadabra.
-
-Both apps are self-contained with the exception of external model files, which can be downloaded
+Cadabra is self-contained with the exception of external model files, which can be downloaded
 from within the app or manually from:<br>
 https://huggingface.co/models<br>
 or<br>
@@ -38,10 +32,10 @@ whatever service it is set up for.
 
 ---
 
-## Cadabra.app (2.1.1)
+## In Detail
 
 One etymology of *abra-cadabra* is "I create as I speak" - the speaking carries over from the
-old name.
+app's old name, AIChat.
 
 The chat is **native**: an ActionUI Chat element talking to the model over ACP, not a web view.
 There is no bundled WebUI.
@@ -51,7 +45,8 @@ There is no bundled WebUI.
 - **MLX** - an Apple-silicon model directory holding `config.json` + `*.safetensors` shards, run by
   the embedded `mlx-agent` (MLX / Metal, arm64 only):<br>
   https://github.com/abra-code/mlx-agent
-- **GGUF** - a single `.gguf` file, run by `llama-server` from the llama.cpp project:<br>
+- **GGUF** - a `.gguf` file, or a large model split into several, run by `llama-server` from the
+  llama.cpp project:<br>
   https://github.com/ggml-org/llama.cpp/
 
 Selecting a model is enough - a *file* is treated as GGUF, a *directory* with safetensors shards as
@@ -60,6 +55,12 @@ MLX - so both formats sit side by side in the same model list.
 **Features**
 
 - Local Models browser with a model selector, RAM-fit advisory, and per-model benchmark
+- Faster generation with MTP (multi-token prediction), turned on by itself for GGUF models that
+  have it; the benchmark compares the speed with it and without
+- GGUF models in several files handled as one: split models, and models published without their
+  embedding table or MTP part, which can use the one in another GGUF file on your Mac
+- Identical GGUF files stored once: a download reuses a file you already have, and a button in the
+  model selector finds the duplicates already on the disk
 - Hugging Face browser for searching, filtering (Any / MLX / GGUF), downloading, and starting models
 - Chat history: named, persisted conversations you can rename, reveal, delete, and continue
 - In-place model switching from the chat toolbar, without opening a second window
@@ -69,6 +70,9 @@ MLX - so both formats sit side by side in the same model list.
   - PDF (embedded `pdfutil`, no network): inspection always, plus optional editing - merge, page ops, metadata, form fill, watermark, shrink - whose outputs are always new files (never an overwrite) and are permission-gated per call
   - Local files & shell, sandboxed via `replay`, with explicit read-only and read-write path lists
   - a session-wide **Allow Network** master switch that hard-gates the networked servers
+  - **Auto Mode**, off by default, runs a local model's tools without asking each time. On your Mac,
+    tools that could send data over the network ask again once a web page or search result is in the
+    conversation.
 
 **External ACP agents**
 
@@ -82,6 +86,9 @@ own chat with a local model uses it, and so can any agent installed on your Mac 
 - For each agent you choose how much of Cadabra's MCP tooling it gets: nothing, the read-only
   servers, or all of them.
 - **Runs in** chooses where the agent works: this Mac, or an AgentVM box.
+- **Agent Autonomy** sets how much the agent may do on its own: work without asking, ask before
+  changes, or only plan. On your Mac the default is the agent's own settings, and working without
+  asking has no sandbox around it, so a box is the safer place for that.
 
 **AgentVM boxes** (macOS 27 or later)
 
@@ -125,40 +132,14 @@ Preferences and state live under `~/Library/Application Support/Cadabra` and the
 
 ---
 
-## AIChat.app (1.2)
-
-The original app: open a local GGUF file and start a chat in a WebKit view.
-Version 1.1 added a **Local Models browser** with a model selector dialog, and a **Hugging Face
-browser** for browsing, downloading, and starting models directly from the app.
-
-It uses llama-server from the llama.cpp project:<br>
-https://github.com/ggml-org/llama.cpp/
-
-llama-server comes with its own complete WebUI. The `Contents/Resources/WebUI` dir contains a slight
-modification of this UI to display the AIChat.png image at the landing page.
-llama-server is started locally from the app bundle with the following:
-```
-	webui_dir_path="$OMC_APP_BUNDLE_PATH/Contents/Resources/WebUI"
-	"$OMC_APP_BUNDLE_PATH/Contents/Support/Llama.cpp/llama-server" --host 127.0.0.1 --port $port_num --path "$webui_dir_path" --model "$AICHAT_MODEL_PATH" &
-```
-
-You can place a chosen GGUF file in the applet's `Contents/Resources` and set `AICHAT_MODEL_PATH` in
-`aichat.library.sh` to make the applet with one model completely self-contained. Then, of course,
-you need to codesign the modified app.
-
-MCP servers in 1.2 are reached through an HTTP `mcp-proxy` bridge, which is why the V1 bundle keeps
-its own Python packages copy. Cadabra dropped the proxy - it speaks stdio directly.
-
----
-
-## Populating and Updating the App Bundles
+## Populating and Updating the App Bundle
 
 The instructions below are needed only if you are cloning the repo and not running a pre-built
 notarized app from a distribution archive.
 
-Both app bundles require binaries that are excluded from git.
+`Cadabra.app` requires binaries that are excluded from git.
 
-### Cadabra.app engines (update-cadabra.sh)
+### Engines and tools (update-cadabra.sh)
 
 `update-cadabra.sh` installs the runtime engines and tools into `Cadabra.app`, then codesigns the
 bundle and verifies that they actually launch (`--help` lists every option):
@@ -181,7 +162,6 @@ bundle and verifies that they actually launch (`--help` lists every option):
 mlx-agent, pdfutil, replay and time-mcp are built from sibling checkouts (`--agent-repo=`,
 `--pdfutil-repo=`, `--replay-repo=`, `--time-repo=`), each as it is. A tool with no checkout is
 built from the source of its newest version tag, which the script downloads from GitHub.
-No WebUI is downloaded or patched - Cadabra's chat is native.
 
 Cadabra carries no agent-vm and does not install one. Boxes need macOS 27 or later and run the
 agent-vm that the AgentVM app (https://github.com/abra-code/AgentVMApp) installs for the user
@@ -194,69 +174,40 @@ build, such as `~/Development/agent-vm/.build/signed/release/agent-vm`. An earli
 **arm64 only:** Cadabra runs only on Macs with Apple silicon, so every engine is built and deployed
 for arm64 alone, and the script refuses to run on an Intel Mac.
 
-### AIChat.app llama.cpp distribution (update-llama-cpp.sh)
-
-`update-llama-cpp.sh` serves the V1 app (and Enoch), which renders its UI from llama.cpp's WebUI and
-therefore downloads and patches `index.html` / `bundle.js` / `bundle.css` on every update:
-
-```bash
-./update-llama-cpp.sh                                # auto-detect latest version and host architecture
-./update-llama-cpp.sh --version=b8797                # install specific version
-./update-llama-cpp.sh --version=b8797 --arch=arm64   # specify both version and architecture
-./update-llama-cpp.sh --app=/path/to/Enoch.app       # name the target bundle explicitly
-```
-
-The script will:
-- Download the llama.cpp release from https://github.com/ggml-org/llama.cpp/releases
-- Extract and install the `llama-server` binary and all required dylibs to
-  `AIChat.app/Contents/Support/Llama.cpp/`
-- Update the WebUI (index.html, bundle.js, bundle.css) with AIChat customizations
-
-The target bundle is `AIChat.app` when it exists beside the script, otherwise the sole `*.app` there
-(single-app repos such as Enoch); `--app=PATH` names one explicitly, and two candidates with no
-`AIChat.app` is an error rather than a guess. `Cadabra.app` is refused outright - use
-`update-cadabra.sh` for it.
-
 ### Framework and executable (AppletBuilder.app)
 
-Use OMC's **AppletBuilder.app** to add the framework and executable binary to either bundle:
+Use **AppletBuilder.app** from Command Workshop (formerly OMC), version 6 or later, to add the
+framework and executable binary:
 
-- **Abracode.framework** -> `<App>.app/Contents/Frameworks/`
+- **Command.framework** -> `Cadabra.app/Contents/Frameworks/`
 - **Cadabra** -> `Cadabra.app/Contents/MacOS/`
-- **AIChat** -> `AIChat.app/Contents/MacOS/`
 
 These are managed separately from the engine distributions and should be added via
 AppletBuilder.app's workflow.
 
 ### Binaries excluded from git
 
-**Cadabra.app** - only the sources under `Contents/Resources` plus `Info.plist`/`PkgInfo` are
-tracked. Excluded:
+Only the sources under `Contents/Resources` plus `Info.plist`/`PkgInfo` are tracked. Excluded:
 
 ```
-Cadabra.app/Contents/Frameworks     Abracode.framework
+Cadabra.app/Contents/Frameworks     Command.framework
 Cadabra.app/Contents/MacOS          Cadabra
 Cadabra.app/Contents/Library        embedded Python + MCP packages
 Cadabra.app/Contents/Support        llama-server + dylibs, mlx-agent, pdfutil, replay, time-mcp
 Cadabra.app/Contents/_CodeSignature
-```
-
-**AIChat.app** excluded:
-
-```
-AIChat.app/Contents/MacOS               AIChat
-AIChat.app/Contents/Frameworks          Abracode.framework
-AIChat.app/Contents/Support/Llama.cpp   llama-server, *.dylib
-AIChat.app/Contents/Support/replay
-AIChat.app/Contents/Library/Python
-AIChat.app/Contents/Library/Packages
-AIChat.app/Contents/Resources/WebUI     bundle.js, bundle.css
-AIChat.app/Contents/_CodeSignature
+Cadabra.app/Contents/CodeResources  stapled notarization ticket
 ```
 
 Sources:
-  https://github.com/abra-code/OMC/releases (OMCApplet, Abracode.framework, replay)
+  https://github.com/abra-code/OMC/releases (AppletBuilder.app, with the framework and applet executable)
   https://github.com/ggml-org/llama.cpp/releases (llama-server, dylibs)
   https://github.com/abra-code/mlx-agent (mlx-agent)
+  https://github.com/abra-code/replay (replay)
   https://github.com/abra-code/pdfutil (pdfutil)
   https://github.com/abra-code/time-mcp (time-mcp)
+
+---
+
+**Legacy:** `AIChat.app` in this repo is Cadabra's predecessor, a GGUF-only chat in llama.cpp's own web
+page. It is no longer developed. `update-llama-cpp.sh` installs its engine, and its framework and
+executable come from an OMC 5 release.
