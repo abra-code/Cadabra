@@ -198,6 +198,23 @@ check "nothing is linked to the whole model" "" "$(links list "$MODELS/base/Base
 omc_table_cell "$LM_TABLE_ID" 5 "$FABLE"
 omc_run aichat.select.local.model.selection.changed
 
+section "the benchmark loads the linked table"
+# bench_launches <model> - runs Benchmark on <model> and prints the llama-server command line of
+# each pass ("launching: ..." from aichat.bench.py, passed on in the handler's log). The fixtures
+# hold no weights, so llama-server stops within seconds of starting, and each pass fails.
+bench_launches() {
+    _mark=$(/usr/bin/wc -l < "$OMCTEST_UI/handlers.log" 2>/dev/null | /usr/bin/tr -d ' ')
+    case "$_mark" in ''|*[!0-9]*) _mark=0 ;; esac
+    ui_reset
+    omc_table_cell "$LM_TABLE_ID" 5 "$1"
+    omc_run aichat.select.local.model.benchmark
+    /usr/bin/tail -n "+$((_mark + 1))" "$OMCTEST_UI/handlers.log" | /usr/bin/grep '^launching:'
+}
+launches="$(bench_launches "$FABLE")"
+check "one pass, as the model has no speculative decoding" "1" \
+    "$(printf '%s\n' "$launches" | /usr/bin/grep -c '^launching:')"
+check "  with the table, whose path has spaces" "1" "$(cad_has "$launches" "--shard $TABLE_BIG ")"
+
 section "None unlinks"
 omc_control 62 "__none__"
 omc_run aichat.select.local.model.helper.table
@@ -334,6 +351,24 @@ check "the link is unchanged"               "drafter	ok	$DRAFT_OK" "$(links list
 omc_dialog_answer choose_file "$DRAFT_LONGER"
 omc_run aichat.select.local.model.helper.choose.drafter
 check "Choose... links one that fits"       "drafter	ok	$DRAFT_LONGER" "$(links list "$GLIM")"
+
+section "the benchmark measures with the drafter, then without"
+launches="$(bench_launches "$GLIM")"
+check "two passes"                          "2" \
+    "$(printf '%s\n' "$launches" | /usr/bin/grep -c '^launching:')"
+# The memory policy sees the engines running on this Mac: with the GPU taken it picks the CPU
+# fallback (--fit off), and then the drafter is left out, as a chat launch leaves it.
+first_launch="$(printf '%s\n' "$launches" | /usr/bin/head -n 1)"
+loads_drafter="$(cad_has "$first_launch" "--spec-type draft-dflash --spec-draft-model $DRAFT_LONGER --spec-draft-n-max 7")"
+if [ "$(cad_has "$first_launch" "--fit off")" = "1" ]; then
+    check "  the first, on the CPU fallback (the GPU is busy), leaves the drafter out" "0" "$loads_drafter"
+else
+    check "  the first loads the drafter"   "1" "$loads_drafter"
+fi
+check "  the second does not"               "0" \
+    "$(cad_has "$(printf '%s\n' "$launches" | /usr/bin/sed -n 2p)" "--spec-draft-model")"
+check "the pane names the drafter in what failed" "1" \
+    "$(cad_has "$(ui_value "$LM_BENCH_TEXT_ID")" "With its DFlash drafter the benchmark failed")"
 
 section "deleting a linked drafter says the model loads without it"
 ui_reset

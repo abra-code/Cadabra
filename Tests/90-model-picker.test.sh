@@ -374,9 +374,9 @@ label=$(cad_call_lib aichat.model.library.sh model_display_label "$p")
 hw=$(/usr/sbin/sysctl -n hw.model)
 mem=$(/usr/sbin/sysctl -n hw.memsize)
 ram=$((mem / 1073741824))
-bench_record() { # <date> <mtp>
-    printf '{"label": "%s", "engine": "gguf", "model_path": "%s", "machine": {"model": "%s", "chip": "Test Chip", "ram_gb": %s}, "prompt_tokens": 2048, "gen_tokens": 128, "runs": 2, "date": "%s", "mtp": "%s", "prefill_tps": 300, "gen_tps": 30, "ttft_s": 6}' \
-        "$label" "$p" "$hw" "$ram" "$1" "$2"
+bench_record() { # <date> <on|off> [mtp|drafter]
+    printf '{"label": "%s", "engine": "gguf", "model_path": "%s", "machine": {"model": "%s", "chip": "Test Chip", "ram_gb": %s}, "prompt_tokens": 2048, "gen_tokens": 128, "runs": 2, "date": "%s", "%s": "%s", "prefill_tps": 300, "gen_tps": 30, "ttft_s": 6}' \
+        "$label" "$p" "$hw" "$ram" "$1" "${3:-mtp}" "$2"
 }
 /bin/mkdir -p "$HOME/Library/Application Support/Cadabra"
 printf '{"version": 1, "records": [%s, %s]}\n' "$(bench_record 2026-12-10T10:00:00 on)" \
@@ -388,6 +388,15 @@ check "both results are shown" "1|1" \
     "$(cad_has "$(ui_value "$LM_BENCH_TEXT_ID")" "MTP on")|$(cad_has "$(ui_value "$LM_BENCH_TEXT_ID")" "MTP off")"
 check "in a pane tall enough for six lines and a spare" "1" \
     "$(cad_has "$(ui_prop 53 frame)" '"maxHeight":116')"
+# A drafter's records pair the same way, and the latest with drafts is shown, MTP or drafter.
+printf '{"version": 1, "records": [%s, %s, %s]}\n' "$(bench_record 2026-12-10T10:00:00 on)" \
+    "$(bench_record 2026-12-11T10:00:00 on drafter)" \
+    "$(bench_record 2026-12-11T11:00:00 off drafter)" > "$HOME/Library/Application Support/Cadabra/benchmarks.json"
+ui_reset
+omc_table_cell "$LM_TABLE_ID" 5 "$p"
+omc_run aichat.select.local.model.selection.changed
+check "a drafter's results are shown with and without it" "1|1|0" \
+    "$(cad_has "$(ui_value "$LM_BENCH_TEXT_ID")" "DFlash drafter on")|$(cad_has "$(ui_value "$LM_BENCH_TEXT_ID")" "DFlash drafter off")|$(cad_has "$(ui_value "$LM_BENCH_TEXT_ID")" "MTP on")"
 ui_reset
 omc_table_cell "$LM_TABLE_ID" 5 "$MODELS/mlx-plain"
 omc_run aichat.select.local.model.selection.changed

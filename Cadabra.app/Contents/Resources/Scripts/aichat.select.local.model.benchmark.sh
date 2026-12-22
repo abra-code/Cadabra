@@ -69,21 +69,33 @@ helper="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/aichat.bench.py"
 
 "$dialog_tool" "$window_uuid" $BENCH_BTN_ID omc_disable
 
-# A model with its own MTP head (gguf_mtp_args) is measured twice: with MTP, the speed a chat
-# gets, then without, so the pane can compare the two. The flags only change at launch, so each
-# pass starts its own server. Each record says which (--mtp), and the pane shows the latest of
-# each. Read before the lock, as a chat launch does: it is a file read, not a scan.
-mtp_args=""
+# A model with speculative decoding is measured twice: with it, the speed a chat gets, then
+# without, so the pane can compare the two. Speculative decoding is a DFlash drafter linked to the
+# model (gguf_drafter_file) or else its MTP head (gguf_mtp_args), the one a chat launch would use.
+# The flags only change at launch, so each pass starts its own server. Each record says which
+# (--drafter or --mtp, on or off), and the pane shows the latest with and the latest without.
+# Read before the lock, as a chat launch does: they are file reads, not scans.
+spec_kind=""
+spec_name=""
 if [ "$engine" = "gguf" ]; then
+    drafter_file="$(gguf_drafter_file "$selected_path")"
     mtp_args="$(gguf_mtp_args "$selected_path")"
+    if [ -n "$drafter_file" ]; then
+        spec_kind="drafter"
+        spec_name="its DFlash drafter"
+    elif [ -n "$mtp_args" ]; then
+        spec_kind="mtp"
+        spec_name="MTP"
+    fi
 fi
 
 err_file=$(/usr/bin/mktemp)
 out_file=$(/usr/bin/mktemp)
 
 # ── One pass, launched under the same lock real chat launches hold ────────────
-# bench_pass <mtp_mode> <mtp_args>: mtp_mode is none, on or off. Sets pass_rc, pass_out and
-# pass_err (the last two lines of the helper's errors, on one line).
+# bench_pass <on|off|none>: with speculative decoding (on), without it (off), or for a model that
+# has none. Sets pass_rc, pass_out and pass_err (the last two lines of the helper's errors, on
+# one line).
 # The sibling scan must not race a concurrent chat-window launch (both would see a world
 # without the other's server and overcommit the GPU). The helper prints "launching:" to
 # stderr immediately before spawning its engine process, so hold the lock from the policy
@@ -92,22 +104,65 @@ out_file=$(/usr/bin/mktemp)
 # window may have launched one meanwhile.
 bench_pass() {
     pass_mode="$1"
-    pass_mtp_args="$2"
     : >"$out_file"
     : >"$err_file"
     launch_lock_acquire
 
     if [ "$engine" = "gguf" ]; then
-        # The benchmark passes no linked helper, so no DFlash drafter: no memory is left free for
-        # one (LAUNCH_SKIP_MTP keeps gguf_drafter_file empty, in this subshell only).
-        mem_args=$(LAUNCH_SKIP_MTP=true; compute_server_memory_args "$selected_path")
-        echo "benchmarking gguf with policy: $mem_args, MTP: $pass_mode $pass_mtp_args"
+        # The pass without speculative decoding is the relaunch a chat offers when it fails
+        # (LAUNCH_SKIP_MTP): no drafter, no MTP head, linked or the model's own, and no memory
+        # left free for a drafter. Set in subshells only.
+        skip_spec="false"
+        [ "$pass_mode" = "off" ] && skip_spec="true"
+        mem_args=$(LAUNCH_SKIP_MTP=$skip_spec; compute_server_memory_args "$selected_path")
+        # The helper files linked to the model, each added with --shard as a chat launch adds
+        # them: a model linked to its lookup table cannot load without it.
+        helper_files=$(LAUNCH_SKIP_MTP=$skip_spec; gguf_helper_files "$selected_path")
+        pass_mtp_args=""
+        drafter_lines=""
+        if [ "$pass_mode" = "on" ] && [ "$spec_kind" = "mtp" ]; then
+            pass_mtp_args=$(gguf_mtp_args "$selected_path")
+        fi
+        if [ "$pass_mode" = "on" ] && [ "$spec_kind" = "drafter" ]; then
+            # Left out under the CPU fallback, as a chat launch leaves it: it only pays on the GPU.
+            # The chat then uses the model's own MTP head, if it has one, and so does this pass.
+            case "$mem_args" in
+                *"--fit off"*) pass_mtp_args="$mtp_args" ;;
+                *) drafter_lines=$(gguf_drafter_args "$drafter_file") ;;
+            esac
+        fi
+        echo "benchmarking gguf with policy: $mem_args, speculative: $spec_kind $pass_mode $pass_mtp_args"
         note=""
         # CPU-fallback numbers must not masquerade as this Mac's GPU speed for the model.
         case "$mem_args" in *"--fit off"*) note="GPU busy - measured on CPU fallback" ;; esac
+        # The arguments that may hold spaces go one each, as --server-arg=VALUE.
+        set --
+        while IFS= read -r helper_file; do
+            [ -n "$helper_file" ] && set -- "$@" "--server-arg=--shard" "--server-arg=$helper_file"
+        done <<EOF
+$helper_files
+EOF
+        while IFS= read -r drafter_arg; do
+            [ -n "$drafter_arg" ] && set -- "$@" "--server-arg=$drafter_arg"
+        done <<EOF
+$drafter_lines
+EOF
+        # Which kind the record names: the drafter pass with the drafter left out says off.
+        spec_flag=""
+        case "$spec_kind:$pass_mode" in
+            mtp:*) spec_flag="--mtp=$pass_mode" ;;
+            drafter:on)
+                spec_flag="--drafter=on"
+                if [ -z "$drafter_lines" ]; then
+                    spec_flag="--drafter=off"
+                    [ -n "$pass_mtp_args" ] && spec_flag="--mtp=on"
+                fi ;;
+            drafter:off) spec_flag="--drafter=off" ;;
+        esac
+        [ -n "$spec_flag" ] && set -- "$@" "$spec_flag"
         "$py" "$helper" run --engine gguf --model "$selected_path" \
             --llama-server "$OMC_APP_BUNDLE_PATH/Contents/Support/Llama.cpp/llama-server" \
-            --server-args "$mem_args $pass_mtp_args" --mtp "$pass_mode" --db "$db" --label "$label" \
+            --server-args "$mem_args $pass_mtp_args" "$@" --db "$db" --label "$label" \
             --note "$note" >"$out_file" 2>"$err_file" &
     else
         "$py" "$helper" run --engine mlx --model "$selected_path" \
@@ -135,24 +190,24 @@ bench_pass() {
 }
 
 wait_note="This can take several minutes for large models; the app stays usable meanwhile."
-if [ -n "$mtp_args" ]; then
-    "$dialog_tool" "$window_uuid" $BENCH_TEXT_ID "Benchmarking ${label} with MTP (1 of 2)... ${wait_note}"
-    bench_pass on "$mtp_args"
+if [ -n "$spec_kind" ]; then
+    "$dialog_tool" "$window_uuid" $BENCH_TEXT_ID "Benchmarking ${label} with ${spec_name} (1 of 2)... ${wait_note}"
+    bench_pass on
     on_rc=$pass_rc; on_out=$pass_out; on_err=$pass_err
     # The user may have selected another model during the first pass; its pane is not ours.
     current=$(pb_get "aichatv2_selected_model_${window_uuid}")
     if [ "$current" = "$selected_path" ]; then
-        "$dialog_tool" "$window_uuid" $BENCH_TEXT_ID "Benchmarking ${label} without MTP (2 of 2)... ${wait_note}"
+        "$dialog_tool" "$window_uuid" $BENCH_TEXT_ID "Benchmarking ${label} without ${spec_name} (2 of 2)... ${wait_note}"
     fi
-    bench_pass off ""
+    bench_pass off
     off_rc=$pass_rc; off_out=$pass_out; off_err=$pass_err
     # The second pass prints the pane with both records; if it failed, the first pass's does.
     # A failed pass is named above the results, so an older record shown below it is not
     # mistaken for this run's.
     on_failed=""
     off_failed=""
-    { [ "$on_rc" = 0 ] && [ -n "$on_out" ]; } || on_failed="With MTP the benchmark failed. ${on_err}"
-    { [ "$off_rc" = 0 ] && [ -n "$off_out" ]; } || off_failed="Without MTP the benchmark failed. ${off_err}"
+    { [ "$on_rc" = 0 ] && [ -n "$on_out" ]; } || on_failed="With ${spec_name} the benchmark failed. ${on_err}"
+    { [ "$off_rc" = 0 ] && [ -n "$off_out" ]; } || off_failed="Without ${spec_name} the benchmark failed. ${off_err}"
     rc=0
     if [ -z "$off_failed" ]; then
         out=$off_out
@@ -176,7 +231,7 @@ if [ -n "$mtp_args" ]; then
     done
 else
     "$dialog_tool" "$window_uuid" $BENCH_TEXT_ID "Benchmarking ${label}... ${wait_note}"
-    bench_pass none ""
+    bench_pass none
     rc=$pass_rc
     out=$pass_out
     err_text="Benchmark failed. ${pass_err}"

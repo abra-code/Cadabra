@@ -104,6 +104,9 @@ def bench_gguf(args):
     # context small even when the policy carries its own --ctx-size (CPU-fallback path).
     cmd = [args.llama_server, "--model", args.model]
     cmd += (args.server_args or "").split()
+    # One argument each, so a helper file's path keeps its spaces (--shard FILE, the drafter's
+    # options): given as --server-arg=VALUE, since a value starting with "--" is not taken otherwise.
+    cmd += args.server_arg
     cmd += ["-c", str(args.prompt_tokens + args.gen_tokens + 512),
             "--host", "127.0.0.1", "--port", str(port), "--no-webui"]
     print("launching:", " ".join(cmd), file=sys.stderr)
@@ -155,8 +158,8 @@ def bench_gguf(args):
             ttfts.append(t["prompt_ms"] / 1000.0)
             t = one_run(GEN_PROMPT, args.gen_tokens)
             gens.append(t["predicted_per_second"])
-            # Present only when the server drafts (MTP); how often the drafts were right is
-            # what decides the speed-up, so it is shown with the result.
+            # Present only when the server drafts (MTP or a DFlash drafter); how often the drafts
+            # were right is what decides the speed-up, so it is shown with the result.
             drafted += t.get("draft_n", 0)
             accepted += t.get("draft_n_accepted", 0)
         result = {
@@ -208,21 +211,25 @@ def same_machine(a, b):
     return a.get("model") == b.get("model") and a.get("ram_gb") == b.get("ram_gb")
 
 
-def mtp_mode(r):
-    # "on", "off" (a model with MTP measured without it) or "none". Records from before the
-    # field existed were measured with MTP exactly when their note said so.
-    if r.get("mtp"):
-        return r["mtp"]
+def speculative_mode(r):
+    # "on" (measured with MTP or with a DFlash drafter), "off" (a model that has one, measured
+    # without it) or "none". Records from before the mtp field existed were measured with MTP
+    # exactly when their note said so.
+    if "on" in (r.get("mtp"), r.get("drafter")):
+        return "on"
+    if "off" in (r.get("mtp"), r.get("drafter")):
+        return "off"
     return "on" if "MTP" in r.get("note", "") else "none"
 
 
 def record_note(r):
     parts = [r["note"]] if r.get("note") else []
-    if r.get("mtp") == "on":
-        acc = r.get("draft_acceptance")
-        parts.append(f"MTP on, {acc:.0%} of drafted tokens accepted" if acc is not None else "MTP on")
-    elif r.get("mtp") == "off":
-        parts.append("MTP off")
+    acc = r.get("draft_acceptance")
+    for key, name in (("drafter", "DFlash drafter"), ("mtp", "MTP")):
+        if r.get(key) == "on":
+            parts.append(f"{name} on, {acc:.0%} of drafted tokens accepted" if acc is not None else f"{name} on")
+        elif r.get(key) == "off":
+            parts.append(f"{name} off")
     return "; ".join(parts)
 
 
@@ -238,10 +245,11 @@ def format_records(db, label, model_path, this_machine):
         return ""
     br = "  "
     lines = []
-    # This machine's latest with MTP and latest without, newest first, so the two can be compared.
-    with_mtp = [r for r in mine if mtp_mode(r) == "on"]
-    without = [r for r in mine if mtp_mode(r) != "on"]
-    mine_shown = sorted(with_mtp[-1:] + without[-1:], key=lambda r: r["date"], reverse=True)
+    # This machine's latest with speculative decoding (MTP or a drafter) and latest without,
+    # newest first, so the two can be compared.
+    with_drafts = [r for r in mine if speculative_mode(r) == "on"]
+    without = [r for r in mine if speculative_mode(r) != "on"]
+    mine_shown = sorted(with_drafts[-1:] + without[-1:], key=lambda r: r["date"], reverse=True)
     for r in mine_shown + others[-1:]:
         note = record_note(r)
         note = f" · {note}" if note else ""
@@ -260,13 +268,17 @@ def main():
     ap.add_argument("--model")
     ap.add_argument("--llama-server")
     ap.add_argument("--mlx-agent")
-    ap.add_argument("--server-args", default="")
+    ap.add_argument("--server-args", default="", help="llama-server options without spaces in them, split at spaces")
+    ap.add_argument("--server-arg", action="append", default=[],
+                    help="one llama-server argument, kept whole (a path); repeat for each")
     ap.add_argument("--prompt-tokens", type=int, default=2048)
     ap.add_argument("--gen-tokens", type=int, default=128)
     ap.add_argument("--runs", type=int, default=2)
     ap.add_argument("--note", default="", help="annotation stored with the record, e.g. 'GPU busy - CPU fallback'")
     ap.add_argument("--mtp", choices=["none", "on", "off"], default="none",
                     help="whether a model with an MTP head was measured with it (on) or without (off)")
+    ap.add_argument("--drafter", choices=["none", "on", "off"], default="none",
+                    help="whether a model with a linked DFlash drafter was measured with it (on) or without (off)")
     args = ap.parse_args()
 
     this_machine = machine_info()
@@ -289,6 +301,8 @@ def main():
         record["note"] = args.note
     if args.mtp != "none":
         record["mtp"] = args.mtp
+    if args.drafter != "none":
+        record["drafter"] = args.drafter
     record.update(result)
     # Load only now: the bench ran for minutes, and another window may have persisted its
     # own record meanwhile - a read-modify-write spanning the bench would discard it.
