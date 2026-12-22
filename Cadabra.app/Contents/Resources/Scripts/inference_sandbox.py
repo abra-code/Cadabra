@@ -13,7 +13,8 @@ Seatbelt's policy language for /usr/bin/sandbox-exec, lets it:
   snapshot entry is a link into the repository's blobs folder), and the other parts of a model
   split into several files;
 - read each helper file the model is linked to (--helper: a lookup table or MTP head that
-  llama-server adds with --shard), under its path and its real path;
+  llama-server adds with --shard, or a DFlash drafter it loads with --spec-draft-model), under
+  its path and its real path;
 - use the GPU: the two driver connections Metal opens on Apple silicon, Metal's three cache
   folders, and leave to hand its separate compiler service access to those caches and to the
   engine's folder;

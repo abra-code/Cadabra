@@ -384,16 +384,24 @@ ${shared_lines%
     fi
 
     # A file another model loads beside its own (a linked helper, helper_links.py): that model
-    # stops loading, and says so in Model Info, until another file is linked.
+    # stops loading, and says so in Model Info, until another file is linked. A DFlash drafter is
+    # the exception: without it, the model loads as it did before, only more slowly.
     local linked_lines=""
-    local _users _user
+    local _users _user _part_role
     while IFS= read -r _part; do
         [ -n "$_part" ] || continue
         _users="$(helper_links users "$_part" 2>/dev/null)"
+        [ -n "$_users" ] || continue
+        _part_role="$(gguf_helper_role "$_part")"
         while IFS= read -r _user; do
             [ -n "$_user" ] || continue
-            linked_lines="${linked_lines}  $(model_display_label "$_user") loads ${_part##*/} and will stop loading
+            if [ "$_part_role" = "drafter" ]; then
+                linked_lines="${linked_lines}  $(model_display_label "$_user") uses ${_part##*/} to generate faster, and will load without it
 "
+            else
+                linked_lines="${linked_lines}  $(model_display_label "$_user") loads ${_part##*/} and will stop loading
+"
+            fi
         done <<< "$_users"
     done <<< "$model_files"
     local linked_note=""
@@ -509,6 +517,7 @@ Please try again."
     # And the model's own links to helper files go with it.
     helper_links unset "$selected_path" table 2>/dev/null
     helper_links unset "$selected_path" mtp 2>/dev/null
+    helper_links unset "$selected_path" drafter 2>/dev/null
 
     echo "Deleted successfully"
     return 0

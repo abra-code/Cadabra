@@ -592,6 +592,20 @@ EOF
     case "$TUNE_CTX" in *[!0-9]*) TUNE_CTX="" ;; esac
     [ -n "$TUNE_BASE_RESERVE_MB" ] && fit_target_mib=$(( TUNE_BASE_RESERVE_MB + others_mib ))
     [ -n "$TUNE_FIT_TARGET_MB" ] && fit_target_mib="$TUNE_FIT_TARGET_MB"
+    # llama-server fits the model to memory without its DFlash drafter ("failed to measure the
+    # memory of the extra model, fitting without it"), then loads the drafter on top. So the
+    # memory it is told to leave free (--fit-target, below) includes the drafter: its file, and an
+    # estimated 1 GiB for its context and work buffers. Not in fit_target_mib, which the budget
+    # below is measured against: model_mib already counts the drafter's file (helper_bytes).
+    # Not added to a target the tune file sets, which is taken as given.
+    local drafter_mib=0
+    local drafter_file="$(gguf_drafter_file "$model_path")"
+    if [ -n "$drafter_file" ] && [ -z "$TUNE_FIT_TARGET_MB" ]; then
+        local drafter_bytes
+        drafter_bytes="$(/usr/bin/stat -f%z -L "$drafter_file" 2>/dev/null)"
+        case "$drafter_bytes" in ''|*[!0-9]*) drafter_bytes=0 ;; esac
+        drafter_mib=$(( drafter_bytes / 1048576 + 1024 ))
+    fi
 
     local model_mib=$(( $(gguf_memory_bytes "$model_path") / 1048576 ))
     local budget_mib=$(( cap_mib - fit_target_mib ))
@@ -617,12 +631,12 @@ EOF
     [ $(( model_mib * 100 )) -gt $(( budget_mib * 85 )) ] && no_mmap=1
     [ -n "$TUNE_NO_MMAP" ] && no_mmap="$TUNE_NO_MMAP"
 
-    args="--fit-target $fit_target_mib --fit-ctx 8192"
+    args="--fit-target $(( fit_target_mib + drafter_mib )) --fit-ctx 8192"
     [ "$no_mmap" = "1" ] && args="$args $llama_copy_load_args"
     [ -n "$TUNE_CTX" ] && args="$args --ctx-size $TUNE_CTX"
     [ -n "$TUNE_EXTRA_ARGS" ] && args="$args $TUNE_EXTRA_ARGS"
 
-    srvlog "MEMPOLICY ram=${ram_mib} cap=${cap_mib} reserve=${reserve_mib} others=${others_mib} retiring=${retiring_mib} target=${fit_target_mib} model_mib=${model_mib} no_mmap=${no_mmap} budget=${budget_mib} args=[$args]"
+    srvlog "MEMPOLICY ram=${ram_mib} cap=${cap_mib} reserve=${reserve_mib} others=${others_mib} retiring=${retiring_mib} drafter=${drafter_mib} target=${fit_target_mib} model_mib=${model_mib} no_mmap=${no_mmap} budget=${budget_mib} args=[$args]"
     echo "$args"
 }
 
@@ -1119,18 +1133,26 @@ If this model should work, turn off \"Run Engine in Sandbox\" in Select Local Mo
     "$alert" --level "stop" --title "$APPLET_NAME" --ok "OK" "$_message"
 }
 
-# offer_launch_without_mtp <sandboxed> <server_pid> <server_log>  ->  0 when the user chose to load
-# the model again without MTP (multi-token prediction), 1 when they canceled, 2 when it was not
-# offered because the engine's sandbox refused the server something (report_server_ended then
-# says so; MTP is not the cause). For a launch with MTP that ended before answering: a model whose
-# head this llama.cpp build cannot run, or an MTP context that did not fit in memory. The chat
-# window has no MTP switch, so this is the one place to turn it off, for this launch only.
+# offer_launch_without_mtp <sandboxed> <server_pid> <server_log> [drafter]  ->  0 when the user
+# chose to load the model again without speculative decoding: MTP (multi-token prediction), or with
+# "drafter" its DFlash drafter. 1 when they canceled, 2 when it was not offered because the
+# engine's sandbox refused the server something (report_server_ended then says so; speculative
+# decoding is not the cause). For such a launch that ended before answering: a head or drafter
+# this llama.cpp build cannot run, or one that did not fit in memory. The chat window has no
+# switch for either, so this is the one place to turn it off, for this launch only.
 offer_launch_without_mtp() {
     if [ "$1" = "true" ]; then
         local _refused="$(llama_denials_summary "$2")"
         [ -n "$_refused" ] && return 2
     fi
     local _message="llama-server failed to load the model with multi-token prediction (MTP), which this model includes to generate text faster."
+    local _button="Load Without MTP"
+    local _question="Load it without MTP? It answers the same, only more slowly."
+    if [ "$4" = "drafter" ]; then
+        _message="llama-server failed to load the model with its DFlash drafter, the small companion model linked to it under Model Info to generate text faster."
+        _button="Load Without Drafter"
+        _question="Load it without the drafter? It answers the same, only more slowly. To stop using the drafter for good, set its row under Model Info in Local Models to None."
+    fi
     local _details="$(llama_log_errors "$3")"
     if [ -n "$_details" ]; then
         _message="${_message}
@@ -1140,13 +1162,13 @@ ${_details}"
     fi
     _message="${_message}
 
-Load it without MTP? It answers the same, only more slowly."
+${_question}"
     # The system logs only about half of what the sandbox refuses, so with it on, no refusal in
     # the log does not rule it out: said here, before the relaunch that would fail the same way.
     if [ "$1" = "true" ]; then
         _message="${_message} If that fails too, the engine's sandbox may be the cause."
     fi
-    "$alert" --level caution --title "$APPLET_NAME" --ok "Load Without MTP" --cancel "Cancel" "$_message"
+    "$alert" --level caution --title "$APPLET_NAME" --ok "$_button" --cancel "Cancel" "$_message"
     local _answer=$?
     if [ "$_answer" -ne 0 ]; then
         return 1
@@ -1154,13 +1176,15 @@ Load it without MTP? It answers the same, only more slowly."
     return 0
 }
 
-# launch_ended_retry_without_mtp <sandboxed> <server_pid> <port> <win> <server_log> <mtp_args>
-# For a server that ended before answering: 0 when the caller should launch again without MTP;
-# otherwise the user has been told (the MTP offer canceled, or report_server_ended) and it
-# returns 11.
+# launch_ended_retry_without_mtp <sandboxed> <server_pid> <port> <win> <server_log> <spec_args>
+# [drafter]
+# For a server that ended before answering: 0 when the caller should launch again without
+# speculative decoding, which was on when <spec_args> is not empty (the MTP options, or with
+# "drafter" the drafter's); otherwise the user has been told (the offer canceled, or
+# report_server_ended) and it returns 11.
 launch_ended_retry_without_mtp() {
     if [ -n "$6" ]; then
-        offer_launch_without_mtp "$1" "$2" "$5"
+        offer_launch_without_mtp "$1" "$2" "$5" "$7"
         local _offer=$?
         if [ "$_offer" -eq 0 ]; then
             srvlog "LAUNCH retry without mtp server=$2 port=$3 win=$4"
@@ -1175,8 +1199,8 @@ launch_ended_retry_without_mtp() {
     return 11
 }
 
-# launch_model_on_port_without_mtp <launch_model_on_port arguments>  ->  that launch with the
-# model's MTP head left unused (LAUNCH_SKIP_MTP).
+# launch_model_on_port_without_mtp <launch_model_on_port arguments>  ->  that launch without
+# speculative decoding (LAUNCH_SKIP_MTP): the model's MTP head and its DFlash drafter left unused.
 LAUNCH_SKIP_MTP=""
 launch_model_on_port_without_mtp() {
     LAUNCH_SKIP_MTP="true"
@@ -1282,11 +1306,45 @@ launch_model_on_port() {
 $helper_files
 EOF_HELPERS
     [ -n "$helper_files" ] && srvlog "LAUNCH helpers model=$LAUNCHED_MODEL_LABEL files=[$(printf '%s' "$helper_files" | /usr/bin/tr '\n' ' ')]"
+    # A DFlash drafter linked to the model (gguf_drafter_file): a small model of its own that
+    # llama-server loads with --spec-draft-model, so it is not a --shard. Empty for the relaunch
+    # without speculative decoding.
+    local drafter_file="$(gguf_drafter_file "$model_path")"
 
     # Lock across scan + spawn so a concurrent window's launch can't scan a world in
     # which our server doesn't exist yet (and vice versa).
     launch_lock_acquire
     mem_args=$(compute_server_memory_args "$model_path" "$retiring" "$retiring_win")
+
+    # The drafter speeds the model up only on the GPU: with the memory policy's CPU fallback
+    # (--fit off -ngl 0) it would cost memory that is already short, so it is left out.
+    case "$mem_args" in
+        *"--fit off"*)
+            if [ -n "$drafter_file" ]; then
+                srvlog "LAUNCH drafter left out (CPU fallback) model=$LAUNCHED_MODEL_LABEL"
+                drafter_file=""
+            fi ;;
+    esac
+    # llama-server runs one kind of speculative decoding at a time. A drafter is linked by the
+    # user on purpose, so it wins over an MTP head the model carries.
+    local drafter_args
+    drafter_args=()
+    local spec_args="$mtp_args"
+    local spec_kind=""
+    if [ -n "$drafter_file" ]; then
+        local drafter_arg
+        while IFS= read -r drafter_arg; do
+            drafter_args+=("$drafter_arg")
+        done <<EOF_DRAFTER
+$(gguf_drafter_args "$drafter_file")
+EOF_DRAFTER
+        sandbox_helpers+=("$drafter_file")
+        [ -n "$mtp_args" ] && srvlog "LAUNCH mtp left out for the drafter model=$LAUNCHED_MODEL_LABEL"
+        mtp_args=""
+        spec_args="${drafter_args[*]}"
+        spec_kind="drafter"
+        srvlog "LAUNCH drafter model=$LAUNCHED_MODEL_LABEL args=[${drafter_args[*]}]"
+    fi
 
     # The engine's sandbox: the function's arguments are all in locals by now, so the positional
     # parameters become the words that go in front of the server's own (none, with the sandbox
@@ -1341,12 +1399,13 @@ To load it without one, turn off \"Run Engine in Sandbox\" in Select Local Model
         "${shard_args[@]}" \
         --jinja \
         $mtp_args \
+        "${drafter_args[@]}" \
         $mem_args > "$server_log" 2>&1 &
     local server_pid=$!
     if [ -z "$server_pid" ] || ! { sleep 1; /bin/ps -p "$server_pid" >/dev/null 2>&1; }; then
         launch_lock_release
         llama_denials_stop
-        launch_ended_retry_without_mtp "$sandboxed" "$server_pid" "$port" "$win" "$server_log" "$mtp_args"
+        launch_ended_retry_without_mtp "$sandboxed" "$server_pid" "$port" "$win" "$server_log" "$spec_args" "$spec_kind"
         local ended_status=$?
         if [ "$ended_status" -eq 0 ]; then
             launch_model_on_port_without_mtp "$model_path" "$win" "$port" "$retiring" "$retiring_win"
@@ -1370,7 +1429,7 @@ To load it without one, turn off \"Run Engine in Sandbox\" in Select Local Model
     if [ "$r" = 12 ]; then
         # It started and then ended while loading the model (a file it could not read, a model
         # it does not support, an MTP head it cannot run).
-        launch_ended_retry_without_mtp "$sandboxed" "$server_pid" "$port" "$win" "$server_log" "$mtp_args"
+        launch_ended_retry_without_mtp "$sandboxed" "$server_pid" "$port" "$win" "$server_log" "$spec_args" "$spec_kind"
         local ended_status=$?
         if [ "$ended_status" -eq 0 ]; then
             launch_model_on_port_without_mtp "$model_path" "$win" "$port" "$retiring" "$retiring_win"

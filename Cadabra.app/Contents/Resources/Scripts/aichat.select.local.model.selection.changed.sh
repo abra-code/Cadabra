@@ -226,8 +226,12 @@ ${warn}Best for short, bounded work - quick questions, summaries, rewriting. For
         fi
         case "$helper_role" in
             table) helper_about="It holds the per-layer embedding table that some models are published without, and load beside their own file. Only such a model uses it; it cannot be chatted with on its own." ;;
+            drafter) helper_about="It is a DFlash drafter: a small companion model made for one particular model, to make it generate faster. The drafter guesses the next several words in one quick step, and the model then checks all the guesses at once, keeping the ones it would have written itself, so its answers stay the same. It cannot be chatted with on its own. To use it, select the model it was made for: Model Info offers the drafter there." ;;
             *)     helper_about="It holds a multi-token prediction (MTP) head, which a model published without one can load beside its own file to generate faster. It cannot be chatted with on its own." ;;
         esac
+        # A drafter is a model of its own, so it is not "not a model" but not a chat model.
+        helper_lead="This file is not a model."
+        [ "$helper_role" = "drafter" ] && helper_lead="This file is not a chat model."
         gap=$(printf '\342\240\200')
         info="**Helper:**   $(gguf_role_label "$helper_role")  
 **Size:**     $(format_bytes "$helper_bytes")  
@@ -235,7 +239,7 @@ ${helper_shared}**Source:**   ${source_label}
 **Modified:** ${modified}  
 **Path:**     ${selected_path}  
 ${gap}  
-This file is not a model. ${helper_about}"
+${helper_lead} ${helper_about}"
         "$dialog_tool" "$window_uuid" $INFO_TEXT_ID markdown "$info"
         pb_set "aichatv2_selected_model_${window_uuid}" "$selected_path"
         exit 0
@@ -301,7 +305,9 @@ EOF_PARTS
     table_row=""
     table_note=""
     helper_mtp_row=""
+    helper_drafter_row=""
     helper_paths=""
+    drafter_file=""
     needs_table=0
     if [ "$engine" = "gguf" ]; then
         # After Path, the files the table and the MTP head load from, when they are not the
@@ -312,6 +318,9 @@ EOF_PARTS
         helper_file="$(gguf_info_fact "$selected_path" mtp_file)"
         [ -n "$helper_file" ] && helper_paths="${helper_paths}${br}
 **MTP path:**   ${helper_file}"
+        drafter_file="$(gguf_info_fact "$selected_path" drafter_file)"
+        [ -n "$drafter_file" ] && helper_paths="${helper_paths}${br}
+**Drafter path:** ${drafter_file}"
         if gguf_needs_table "$selected_path"; then
             needs_table=1
             "$dialog_tool" "$window_uuid" $LOAD_BUTTON_ID omc_disable
@@ -326,9 +335,20 @@ EOF_PARTS
         if [ -n "$HELPER_INFO_NOTE" ]; then
             table_note="${table_note:+${table_note} }${HELPER_INFO_NOTE}"
         fi
+        # A DFlash drafter: offered only when one on this Mac fits, as no header names one.
+        helper_paint_role "$window_uuid" "$selected_path" drafter offer
+        [ -n "$HELPER_INFO_ROW" ] && helper_drafter_row="${HELPER_INFO_ROW}${br}
+"
+        if [ -n "$HELPER_INFO_NOTE" ]; then
+            table_note="${table_note:+${table_note} }${HELPER_INFO_NOTE}"
+        fi
     fi
     mtp_row=""
-    if [ -n "$mtp_args" ]; then
+    if [ -n "$mtp_args" ] && [ -n "$drafter_file" ]; then
+        # llama-server runs one kind of speculative decoding at a time; the launch picks the drafter.
+        mtp_row="**MTP:**      Not used, as chats use the DFlash drafter instead${br}
+"
+    elif [ -n "$mtp_args" ]; then
         mtp_row="**MTP:**      Yes, chats use multi-token prediction to generate faster${br}
 "
     fi
@@ -336,7 +356,7 @@ EOF_PARTS
 **Engine:**   ${engine_label}${br}
 **Size:**     ${size_gb} GB${size_note}${br}
 ${shared_row}${table_row}**Tools:**    ${tools_label}${br}
-${mtp_row}${helper_mtp_row}**Source:**   ${source_label}${br}
+${mtp_row}${helper_mtp_row}${helper_drafter_row}**Source:**   ${source_label}${br}
 **Modified:** ${modified}${br}
 **Path:**     ${selected_path}${helper_paths}${br}"
 

@@ -98,7 +98,9 @@ bench_pass() {
     launch_lock_acquire
 
     if [ "$engine" = "gguf" ]; then
-        mem_args=$(compute_server_memory_args "$selected_path")
+        # The benchmark passes no linked helper, so no DFlash drafter: no memory is left free for
+        # one (LAUNCH_SKIP_MTP keeps gguf_drafter_file empty, in this subshell only).
+        mem_args=$(LAUNCH_SKIP_MTP=true; compute_server_memory_args "$selected_path")
         echo "benchmarking gguf with policy: $mem_args, MTP: $pass_mode $pass_mtp_args"
         note=""
         # CPU-fallback numbers must not masquerade as this Mac's GPU speed for the model.

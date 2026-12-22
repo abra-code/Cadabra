@@ -594,11 +594,13 @@ gguf_mtp_args() {
 # ── Helper files ──────────────────────────────────────────────────────────────
 # Some models are published without part of what they load, and that part comes as a GGUF file
 # of its own: the per-layer lookup table, or an MTP head (role and needs_table in gguf_info.py).
-# Such a helper is never a chat model. The picker lists it after every model, with a puzzle
+# A third kind, the DFlash drafter, is a small model of its own made to speed up one particular
+# model: it drafts several tokens ahead and the model checks them in one pass. Such a helper is
+# never a chat model. The picker lists it after every model, with a puzzle
 # piece, so its size is visible and it can be deleted, and nothing loads it as a model.
 
-# gguf_helper_role <path> -> "table" or "mtp" when <path> is a helper file on its own, nothing
-# otherwise. A part of a split model that is all on disk belongs to that model and is not one:
+# gguf_helper_role <path> -> "table", "mtp" or "drafter" when <path> is a helper file on its own,
+# nothing otherwise. A part of a split model that is all on disk belongs to that model and is not one:
 # every second part of Unsloth's Qwen4 quants holds only the table, and is listed with its model.
 gguf_helper_role() {
     case "$1" in *.gguf) ;; *) return 0 ;; esac
@@ -612,7 +614,7 @@ gguf_helper_role() {
         _role="$(gguf_file_facts "$1" | /usr/bin/sed -n 's/^role=//p')"
     fi
     case "$_role" in
-        table|mtp) printf '%s\n' "$_role" ;;
+        table|mtp|drafter) printf '%s\n' "$_role" ;;
     esac
 }
 
@@ -632,15 +634,39 @@ helper_links() {
     "$_py" -I -B "$_tool" --store "$GGUF_HELPER_LINKS" "$@"
 }
 
-# gguf_helper_files <model> -> the usable helper files linked to <model>, one path per line.
-# Without the MTP head for the relaunch without MTP (LAUNCH_SKIP_MTP, aichat.server.library.sh),
-# which is then the launch the model had before the head was linked.
+# gguf_helper_files <model> -> the usable helper files linked to <model> that llama-server loads
+# as parts of it (--shard), one path per line: not the drafter, a model of its own
+# (gguf_drafter_file). Without the MTP head for the relaunch without speculative decoding
+# (LAUNCH_SKIP_MTP, aichat.server.library.sh), which is then the launch the model had before the
+# head was linked.
 gguf_helper_files() {
     if [ "$LAUNCH_SKIP_MTP" = "true" ]; then
-        helper_links get "$1" 2>/dev/null | /usr/bin/awk -F'\t' '$1 != "mtp"' | /usr/bin/cut -f2-
+        helper_links get "$1" 2>/dev/null | /usr/bin/awk -F'\t' '$1 != "mtp" && $1 != "drafter"' | /usr/bin/cut -f2-
         return 0
     fi
-    helper_links get "$1" 2>/dev/null | /usr/bin/cut -f2-
+    helper_links get "$1" 2>/dev/null | /usr/bin/awk -F'\t' '$1 != "drafter"' | /usr/bin/cut -f2-
+}
+
+# gguf_drafter_file <model> -> the DFlash drafter linked to <model> (drafter_file in
+# gguf_info.py: linked, at its path, the size it was linked at), or nothing. Nothing for the
+# relaunch without speculative decoding (LAUNCH_SKIP_MTP).
+gguf_drafter_file() {
+    [ "$LAUNCH_SKIP_MTP" = "true" ] && return 0
+    gguf_info_fact "$1" drafter_file
+}
+
+# How many tokens the drafter drafts at a time. 7 measured best for Muse Glimmer 1.5 30B with its
+# DFlash-2 drafter on an M1 Pro with llama.cpp b13368: 2.3x on an edit, 1.7x on a summary, 2.5x
+# on code, against 3 and 15, both slower (InterpreterApp/Private/spike/dflash-bench).
+GGUF_DRAFTER_DRAFT_MAX=7
+
+# gguf_drafter_args <drafter> -> the llama-server options that load <drafter> for speculative
+# decoding, one per line (a path may hold spaces), or nothing for no drafter. draft-dflash runs
+# any drafter of the dflash architecture: llama.cpp picks DFlash, DFlash-2 or DSpark from the
+# file's own header.
+gguf_drafter_args() {
+    [ -n "$1" ] || return 0
+    printf '%s\n' --spec-type draft-dflash --spec-draft-model "$1" --spec-draft-n-max "$GGUF_DRAFTER_DRAFT_MAX"
 }
 
 # gguf_helper_candidates <model> <role> -> the GGUF files under the model folders that can serve
@@ -670,7 +696,8 @@ EOF
     while IFS= read -r _file; do
         [ -n "$_file" ] || continue
         # llama-server splits a --shard value at its commas (helper_apply refuses such a file).
-        case "$_file" in *,*) continue ;; esac
+        # A drafter goes in with --spec-draft-model, one path, so it may have one.
+        case "$_role:$_file" in drafter:*) ;; *,*) continue ;; esac
         case "
 $_parts
 " in *"
@@ -707,8 +734,9 @@ EOF
 # gguf_role_label <role> -> how the list and Model Info name a helper's role.
 gguf_role_label() {
     case "$1" in
-        table) printf '%s\n' "Embedding table" ;;
-        mtp)   printf '%s\n' "MTP head" ;;
+        table)   printf '%s\n' "Embedding table" ;;
+        mtp)     printf '%s\n' "MTP head" ;;
+        drafter) printf '%s\n' "DFlash drafter" ;;
     esac
 }
 
@@ -730,6 +758,9 @@ gguf_load_problem() {
             return 0 ;;
         mtp)
             printf '"%s" is not a model. It holds a multi-token prediction (MTP) head that a model can load beside its own file to generate faster, so it cannot be chatted with on its own.\n' "$_name"
+            return 0 ;;
+        drafter)
+            printf '"%s" is a DFlash drafter, not a chat model. A drafter is a small companion model made for one particular model: it guesses several words ahead, and that model checks the guesses in one step, so it answers faster. It cannot be chatted with on its own.\n\nTo use it, select the model it was made for and link the drafter under Model Info in Local Models.\n' "$_name"
             return 0 ;;
     esac
     if gguf_needs_table "$1"; then

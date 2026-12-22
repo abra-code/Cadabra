@@ -34,6 +34,12 @@ if [ -x "$LLAMA_SERVER" ]; then
     # A helper file linked to a model (a lookup table, an MTP head) goes in with --shard.
     "$LLAMA_SERVER" --shard /nonexistent/helper.gguf --version > /dev/null 2>&1
     check "llama-server accepts --shard, which loads a linked helper file" "0" "$?"
+    # A DFlash drafter linked to a model goes in with these (gguf_drafter_args).
+    # shellcheck disable=SC2046
+    "$LLAMA_SERVER" $(cad_call_lib aichat.library.sh gguf_drafter_args /nonexistent/drafter.gguf) --version > /dev/null 2>&1
+    check "llama-server accepts the DFlash drafter options" "0" "$?"
+    "$LLAMA_SERVER" --spec-type draft-nonsense --version > /dev/null 2>&1
+    check "  and refuses a speculative type it does not know, so that check can fail" "1" "$?"
 else
     # Support/ is not in the repository; a checkout that has not run update-cadabra.sh has no
     # engine to ask. Said rather than skipped in silence.
@@ -98,6 +104,14 @@ check "nor one the sandbox stopped" "11" \
     "$(srv eval "llama_denials_file='$LOGS/denials.log'; launch_ended_retry_without_mtp true 4242 8150 w '$LOGS/mtp.log' '$MTP_ARGS'" > /dev/null; echo $?)"
 check "it gets the sandbox alert" "1" "$(alerts_mention 'blocked by its sandbox')"
 check "which does not mention MTP" "0" "$(alerts_mention 'without MTP')"
+printf '%s\n' '0.00.422.262 E llama_init_from_model: failed to initialize the context: dflash requires ctx_other to be set' > "$LOGS/drafter.log"
+DRAFTER_ARGS='--spec-type draft-dflash --spec-draft-model /m/dflash-x.gguf --spec-draft-n-max 7'
+alerts_reset; alert_answers_reset; alert_answer 0
+check "a launch with a DFlash drafter that fails offers to load without it" "0" \
+    "$(srv launch_ended_retry_without_mtp false 4242 8150 w "$LOGS/drafter.log" "$DRAFTER_ARGS" drafter > /dev/null; echo $?)"
+check "  quoting llama-server" "1" "$(alerts_mention 'dflash requires ctx_other')"
+check "  naming the drafter" "1" "$(alerts_mention 'Load it without the drafter')"
+check "  and not MTP" "0" "$(alerts_mention 'without MTP')"
 check "the relaunch skips MTP, for that launch only" "true|" \
     "$(srv eval 'launch_model_on_port() { printf "%s" "$LAUNCH_SKIP_MTP"; }; launch_model_on_port_without_mtp m w 8150; printf "|%s" "$LAUNCH_SKIP_MTP"')"
 

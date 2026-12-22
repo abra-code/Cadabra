@@ -5,7 +5,7 @@ Usage:
   gguf_info.py facts [--links STORE] <part> [<part> ...]
                                            every part of a split model, first part first; with
                                            --links, the helper files linked to the model too
-  gguf_info.py fits table|mtp <part> [<part> ...] -- <file> [<file> ...]
+  gguf_info.py fits table|mtp|drafter <part> [<part> ...] -- <file> [<file> ...]
                                            the files that can serve the model in that role
   gguf_info.py dump <part> [<part> ...]    every metadata key and tensor, for debugging
 
@@ -16,7 +16,8 @@ Usage:
   mtp=1|0              the model carries its own multi-token prediction (MTP) head (see below)
   arch=NAME            general.architecture, empty when absent
   context_length=N     <arch>.context_length, the context the model was trained for, or empty
-  role=model|table|mtp what the file is: a model, or a helper file another model loads beside
+  role=model|table|mtp|drafter
+                       what the file is: a model, or a helper file another model loads beside
                        its own (see below)
   needs_table=1|0      the model needs a per-layer lookup table that none of its parts holds
   mtp_missing=1|0      the model is made for an MTP head (nextn_predict_layers above 0) that
@@ -25,9 +26,10 @@ Usage:
   table_file=PATH      the file holding the per-layer table, when it is not the model's first
                        file (a later part, or a linked file); empty otherwise
   mtp_file=PATH        the same for the MTP head
+  drafter_file=PATH    the DFlash drafter linked to the model (see below), or empty
 
 When a part cannot be read, every fact takes its safe value (false, 0, 0, empty, empty, model, 0, 0,
-0, empty, empty) and the reason goes to stderr: an unreadable model is sized by its files, offered no tools,
+0, empty, empty, empty) and the reason goes to stderr: an unreadable model is sized by its files, offered no tools,
 launched without MTP and listed as a model, so llama-server's own message explains a failed
 launch. The status is 0 either way.
 
@@ -57,7 +59,13 @@ comes in a file of its own that llama-server adds with --shard. Two such helpers
     of Unsloth's split Qwen4-35B-A3B quants is exactly this, and fine-tunes such as the
     Fable 5 distill ship without it.
   - mtp: an MTP head alone (every tensor named "blk.N.nextn.*"), as ggml-org's mtp-*.gguf.
-A file whose tensors are all of one helper kind has that role; anything else is a model.
+A file whose tensors are all of one helper kind has that role; anything else is a model, except:
+  - drafter: a DFlash drafter, a small model of its own (general.architecture "dflash") made for
+    one particular model. It drafts several tokens at a time from that model's hidden states and
+    the model checks them in one pass, which speeds generation up without changing the output.
+    llama-server loads it with --spec-draft-model, not --shard, and in llama.cpp b13368 that
+    architecture alone decides that it is one (common_speculative_types_from_gguf); DFlash,
+    DFlash-2 and DSpark drafters all use it. Nothing in the model's own header names its drafter.
 A model needs a table when llama.cpp creates the tensor for it and no part holds it. llama.cpp
 b12977 creates it for gemma4 when <arch>.embedding_length_per_layer_input is above 0, and for
 qwen4exp when <arch>.ple.layers is present (src/models/gemma4.cpp, qwen4exp.cpp). So: qwen4exp,
@@ -68,10 +76,12 @@ refuse a model that loads. Without the table, llama-server stops with
 
 Links (helper_links.py): a helper file the user linked to the model is read as one more part of
 it, so a linked table clears needs_table, its size moves to lazy_bytes, and a linked MTP head
-turns mtp on. A linked file that cannot be read is left out, as if unlinked: the model is then
-refused with the reason rather than started with a file llama-server cannot use.
+turns mtp on. A linked drafter is not a part: it is a model of its own, so only its size counts
+(helper_bytes) and its path is drafter_file. A linked file that cannot be read is left out, as if
+unlinked: the model is then refused with the reason rather than started with a file llama-server
+cannot use.
 
-fits: which files can serve a model as its table or its MTP head. llama.cpp checks a tensor's
+fits: which files can serve a model as its table, its MTP head or its drafter. llama.cpp checks a tensor's
 shape exactly and refuses any other ("tensor ... has wrong shape"), so the same rule decides here:
   - table, qwen4exp (and any architecture with ple.* keys): {embedding_length_per_layer_input,
     rows}, where rows reaches every head's range: at least the largest ple.head_offsets[h] +
@@ -80,6 +90,15 @@ shape exactly and refuses any other ("tensor ... has wrong shape"), so the same 
     vocabulary size}.
   - mtp: every tensor in the last nextn_predict_layers blocks, and nextn.eh_proj, when present,
     {2 * embedding_length, embedding_length}.
+  - drafter: dflash.embedding_length equals the model's <arch>.embedding_length; dflash.target_layers
+    (the model's layers it reads hidden states from) is present, not empty, and names only layers
+    the model has, since llama-server asserts there is one and aborts at the first token on a
+    layer it did not extract; and the vocabulary is the model's. llama.cpp b13368 checks the
+    vocabulary only for ordinary draft models, not for DFlash, so this is Cadabra's own rule, the
+    sign that the drafter was made for this model: llama.cpp's check for draft models
+    (common_speculative_are_compatible): the same tokenizer.ggml.model, the same BOS and EOS
+    tokens where they are added, sizes at most 128 apart, and the same token text from id 5 to
+    the end of the shorter one.
 A file that cannot be read, or whose role differs, does not fit.
 
 The file is mapped, not read: walking a 250k-entry vocabulary is then a loop over memory rather
@@ -118,22 +137,43 @@ class Array:
 
 class Header:
     """One part's metadata (key -> value), tensors ((data offset, name), in file order) and
-    each tensor's shape (name -> (dimensions, GGML type))."""
+    each tensor's shape (name -> (dimensions, GGML type)); also the file it came from and where
+    in it the vocabulary's strings start (tokens_at: the offset of the first string, or None),
+    for the drafter's vocabulary check."""
 
-    def __init__(self, metadata, tensors, shapes, data_size):
+    def __init__(self, metadata, tensors, shapes, data_size, path=None, tokens_at=None):
         self.metadata = metadata
         self.tensors = tensors
         self.shapes = shapes
         self.data_size = data_size
+        self.path = path
+        self.tokens_at = tokens_at
+
+
+TOKENS_KEY = "tokenizer.ggml.tokens"
+ARCH_KEY = "general.architecture"
 
 
 def read_header(path):
     with open(path, "rb") as f:
         with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
-            return parse(m)
+            header = parse(m)
+    header.path = path
+    return header
 
 
-def parse(m):
+def peek(path, key):
+    """The value of key, read only as far as that key, or None. For screening files before
+    reading a whole header: converters write general.architecture first and the architecture's
+    own keys before the vocabulary."""
+    with open(path, "rb") as f:
+        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            return parse(m, until=key)
+
+
+def parse(m, until=None):
+    """The file's Header; with until, the value of that key alone, read only as far as the key
+    (None when the file has no such key)."""
     pos = 0
 
     def take(fmt):
@@ -195,9 +235,17 @@ def parse(m):
     n_tensors = take("Q")
     n_kv = take("Q")
     metadata = {}
+    tokens_at = None
     for _ in range(n_kv):
         key = read_str()
-        metadata[key] = read_value(take("I"))
+        value_type = take("I")
+        if key == TOKENS_KEY and value_type == TYPE_ARRAY:
+            tokens_at = pos + 12              # past the element type (u32) and the count (u64)
+        metadata[key] = read_value(value_type)
+        if until is not None and key == until:
+            return metadata[key]
+    if until is not None:
+        return None
     tensors = []
     shapes = {}
     for _ in range(n_tensors):
@@ -212,7 +260,7 @@ def parse(m):
     if alignment is None or alignment <= 0:
         alignment = 32
     data_start = (pos + alignment - 1) // alignment * alignment
-    return Header(metadata, tensors, shapes, len(m) - data_start)
+    return Header(metadata, tensors, shapes, len(m) - data_start, tokens_at=tokens_at)
 
 
 def lazy_bytes(header):
@@ -259,7 +307,12 @@ def is_mtp_tensor(name):
     return name.startswith("blk.") and ".nextn." in name
 
 
+DRAFTER_ARCH = "dflash"
+
+
 def file_role(headers):
+    if headers and headers[0].metadata.get(ARCH_KEY) == DRAFTER_ARCH:
+        return "drafter"
     names = [name for h in headers for _, name in h.tensors]
     if names and all(name == TABLE_TENSOR for name in names):
         return "table"
@@ -353,8 +406,90 @@ def mtp_fits(model, candidate):
     return True
 
 
+# llama.cpp's limits for a draft model's vocabulary (common/speculative.cpp, b13368).
+VOCAB_MAX_SIZE_DIFFERENCE = 128
+VOCAB_CHECK_START_TOKEN_ID = 5
+
+
+def string_end(m, pos, count):
+    """The offset just past count GGUF strings starting at pos (each a u64 length, then bytes)."""
+    for _ in range(count):
+        n = struct.unpack_from("<Q", m, pos)[0]
+        pos += 8 + n
+        if pos > len(m):
+            raise ValueError("truncated string")
+    return pos
+
+
+def same_token_texts(a, b, start, end):
+    """Whether two headers' vocabularies hold the same text for ids start..end-1. The strings are
+    compared as the bytes they are stored as (length, then text), so equal bytes are equal texts."""
+    with open(a.path, "rb") as fa, open(b.path, "rb") as fb:
+        with mmap.mmap(fa.fileno(), 0, access=mmap.ACCESS_READ) as ma, \
+                mmap.mmap(fb.fileno(), 0, access=mmap.ACCESS_READ) as mb:
+            a_from = string_end(ma, a.tokens_at, start)
+            b_from = string_end(mb, b.tokens_at, start)
+            a_to = string_end(ma, a_from, end - start)
+            b_to = string_end(mb, b_from, end - start)
+            return ma[a_from:a_to] == mb[b_from:b_to]
+
+
+def vocab_compatible(model, drafter):
+    """Whether a drafter shares the model's vocabulary (both headers), by llama.cpp's check for
+    ordinary draft models, common_speculative_are_compatible (llama.cpp does not run it for
+    DFlash). A key absent from both counts as equal; a flag that is absent is taken as set, so its
+    token ids are compared (stricter than llama.cpp where a converter left the flag out, which
+    then refuses a pair llama.cpp would take)."""
+    mm = model.metadata
+    dm = drafter.metadata
+    if mm.get("tokenizer.ggml.model") != dm.get("tokenizer.ggml.model"):
+        return False
+    for flag, token in (("tokenizer.ggml.add_bos_token", "tokenizer.ggml.bos_token_id"),
+                        ("tokenizer.ggml.add_eos_token", "tokenizer.ggml.eos_token_id")):
+        if mm.get(flag) != dm.get(flag):
+            return False
+        if mm.get(flag) is not False and mm.get(token) != dm.get(token):
+            return False
+    tokens_m = mm.get(TOKENS_KEY)
+    tokens_d = dm.get(TOKENS_KEY)
+    if not (isinstance(tokens_m, Array) and isinstance(tokens_d, Array)
+            and tokens_m.elem_type == TYPE_STRING and tokens_d.elem_type == TYPE_STRING
+            and model.tokens_at is not None and drafter.tokens_at is not None):
+        return False
+    if abs(tokens_m.length - tokens_d.length) > VOCAB_MAX_SIZE_DIFFERENCE:
+        return False
+    shorter = min(tokens_m.length, tokens_d.length)
+    if shorter <= VOCAB_CHECK_START_TOKEN_ID:
+        return True
+    return same_token_texts(model, drafter, VOCAB_CHECK_START_TOKEN_ID, shorter)
+
+
+def drafter_fits(model, candidate):
+    """Whether candidate (a header) can serve the model (a list of headers) as its DFlash
+    drafter."""
+    if file_role([candidate]) != "drafter":
+        return False
+    first = model[0]
+    arch = first.metadata.get(ARCH_KEY)
+    if not isinstance(arch, str) or not arch or arch == DRAFTER_ARCH:
+        return False
+    width = int_value(first.metadata.get(arch + ".embedding_length"))
+    blocks = int_value(first.metadata.get(arch + ".block_count"))
+    if width is None or blocks is None:
+        return False
+    if int_value(candidate.metadata.get(DRAFTER_ARCH + ".embedding_length")) != width:
+        return False
+    # llama.cpp asserts a DFlash drafter has target layers: none would abort llama-server.
+    layers = array_values(candidate.metadata, DRAFTER_ARCH + ".target_layers")
+    if not layers or not all(0 <= layer < blocks for layer in layers):
+        return False
+    # The vocabulary is in the first part of a split model.
+    return vocab_compatible(first, candidate)
+
+
 # A helper holds one tensor (a table) or one MTP block's handful; a model holds hundreds. Counted
-# from the first 24 bytes, so a model file is passed over without walking its vocabulary.
+# from the first 24 bytes, so a model file is passed over without walking its vocabulary. A
+# drafter is a model of its own, so drafters are screened by their architecture instead.
 HELPER_MAX_TENSORS = 64
 
 
@@ -367,37 +502,71 @@ def tensor_count(path):
 
 
 def fits(role, model_paths, candidates):
-    model = [read_header(p) for p in model_paths]
-    if not model:
+    if not model_paths:
         raise ValueError("no model given")
-    test = table_fits if role == "table" else mtp_fits
-    found = []
+    test = {"table": table_fits, "mtp": mtp_fits, "drafter": drafter_fits}[role]
+    # The candidates are screened before any whole header is read: Model Info asks for a drafter
+    # on every model it shows, there is usually none that fits, and a header holds a vocabulary
+    # of up to a quarter million tokens. A drafter on disk is usually made for another model, and
+    # the widths, written before the vocabulary, tell that cheaply.
+    width = None
+    if role == "drafter":
+        try:
+            arch = peek(model_paths[0], ARCH_KEY)
+            if isinstance(arch, str):
+                width = int_value(peek(model_paths[0], arch + ".embedding_length"))
+        except Exception:
+            width = None
+        if width is None:
+            return []
+    screened = []
     for path in candidates:
         try:
-            if tensor_count(path) > HELPER_MAX_TENSORS:
+            if role == "drafter":
+                if peek(path, ARCH_KEY) != DRAFTER_ARCH:
+                    continue
+                if int_value(peek(path, DRAFTER_ARCH + ".embedding_length")) != width:
+                    continue
+            elif tensor_count(path) > HELPER_MAX_TENSORS:
                 continue
-            header = read_header(path)
+            screened.append((path, read_header(path)))
         except Exception:
             continue
-        if test(model, header):
-            found.append(path)
+    if not screened:
+        return []
+    model = [read_header(p) for p in model_paths]
+    found = []
+    for path, header in screened:
+        try:
+            if test(model, header):
+                found.append(path)
+        except Exception:                         # e.g. a file changed since its header was read
+            continue
     return found
 
 
 def linked_helpers(store, model):
-    """The paths and headers of the helper files linked to model that can be read, and their
+    """The (role, path, header) of each helper file linked to model that can be read, and their
     total size."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import helper_links
-    headers = []
+    linked = []
     size = 0
-    for path in helper_links.usable_helpers(store, model):
+    for role, path in helper_links.usable_links(store, model):
         try:
-            headers.append((path, read_header(path)))
+            # A drafter is not read as a part, so its whole header (a vocabulary of a quarter
+            # million tokens) is not needed: its architecture says it is still one.
+            if role == "drafter":
+                if peek(path, ARCH_KEY) != DRAFTER_ARCH:
+                    raise ValueError("not a DFlash drafter")
+                header = None
+            else:
+                header = read_header(path)
+            linked.append((role, path, header))
             size += os.stat(path).st_size
         except Exception as e:
             print("gguf_info: linked %s: %s" % (path, e), file=sys.stderr)
-    return headers, size
+    return linked, size
 
 
 def facts(paths, store=None):
@@ -406,10 +575,15 @@ def facts(paths, store=None):
         raise ValueError("no model given")
     files = list(paths)
     helper_bytes = 0
+    drafter_file = ""
     if store:
         linked, helper_bytes = linked_helpers(store, paths[0])
-        files += [path for path, _ in linked]
-        headers += [header for _, header in linked]
+        for role, path, header in linked:
+            if role == "drafter":         # a model of its own, not a part: only its size counts
+                drafter_file = path if path.isprintable() else ""
+                continue
+            files.append(path)
+            headers.append(header)
     first = headers[0].metadata
     template = ""
     for h in headers:
@@ -436,6 +610,7 @@ def facts(paths, store=None):
         ("helper_bytes", str(helper_bytes)),
         ("table_file", file_holding(files, headers, lambda h: TABLE_TENSOR in h.shapes)),
         ("mtp_file", file_holding(files, headers, has_mtp_tensors)),
+        ("drafter_file", drafter_file),
     ]
 
 
@@ -451,7 +626,7 @@ def file_holding(files, headers, test):
 
 SAFE_FACTS = [("tools", "false"), ("lazy_bytes", "0"), ("mtp", "0"),
               ("arch", ""), ("context_length", ""), ("role", "model"), ("needs_table", "0"), ("mtp_missing", "0"),
-              ("helper_bytes", "0"), ("table_file", ""), ("mtp_file", "")]
+              ("helper_bytes", "0"), ("table_file", ""), ("mtp_file", ""), ("drafter_file", "")]
 
 
 def one_line(value):
@@ -479,7 +654,7 @@ def main(argv):
         return 2
     mode, paths = argv[0], argv[1:]
     if mode == "fits":
-        if len(paths) < 3 or paths[0] not in ("table", "mtp") or "--" not in paths:
+        if len(paths) < 3 or paths[0] not in ("table", "mtp", "drafter") or "--" not in paths:
             print(__doc__.split("\n\n")[1], file=sys.stderr)
             return 2
         split = paths.index("--")

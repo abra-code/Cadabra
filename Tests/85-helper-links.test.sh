@@ -8,6 +8,10 @@
 #
 # What "fits" means is llama.cpp's: it checks the table's shape exactly (gguf_info.py fits).
 #
+# A DFlash drafter is linked the same way, but no header says a model has one, so its row shows
+# only when a file on this Mac fits; it fits by llama.cpp's vocabulary check, the model's width
+# and the layers it reads. The launch passes it with --spec-draft-model, not --shard.
+#
 # POSIX sh only. Validate with "sh -n", never "bash -n".
 . "${OMCTEST_LIB:?set OMCTEST_LIB, or run via: appletbuilder test}"
 . "$OMCTEST_TESTS/lib.test.cadabra.sh"
@@ -113,7 +117,7 @@ check "a helper that is not an absolute path is refused" "1" "$?"
 
 # The rows are inserted at run time, only for a model that needs them (a hidden element would
 # keep its space), so their ids are not in the window's JSON.
-ui_declare_ids $(for v in HELPER_TABLE_ROW_ID HELPER_TABLE_PICKER_ID HELPER_MTP_ROW_ID HELPER_MTP_PICKER_ID HELPER_TABLE_CHOOSE_ID HELPER_MTP_CHOOSE_ID; do cad_lib_var "$v" aichat.select.local.model.helper.library.sh; echo; done)
+ui_declare_ids $(for v in HELPER_TABLE_ROW_ID HELPER_TABLE_PICKER_ID HELPER_MTP_ROW_ID HELPER_MTP_PICKER_ID HELPER_TABLE_CHOOSE_ID HELPER_MTP_CHOOSE_ID HELPER_DRAFTER_ROW_ID HELPER_DRAFTER_PICKER_ID HELPER_DRAFTER_CHOOSE_ID; do cad_lib_var "$v" aichat.select.local.model.helper.library.sh; echo; done)
 # row <row-id> -> the element inserted for that row since the last ui_reset, or nothing.
 row() { /usr/bin/grep "omc_insert_element.*\"id\":$1," "$OMCTEST_UI/journal.tsv" 2>/dev/null; }
 shown() { [ -n "$(row "$1")" ] && echo 1 || echo 0; }
@@ -140,7 +144,7 @@ check "Model Info says the table is missing" "1" "$(cad_has "$(ui_value "$LM_INF
 check "  and how to fix it"                "1" "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "Choose it below")"
 check "Continue stays off"                 "0" "$(ui_enabled "$LM_LOAD_BUTTON_ID")"
 pick "$MODELS/base/Base-00001-of-00002.gguf"
-check "a whole model shows no rows"        "0 0" "$(shown 61) $(shown 63)"
+check "a whole model shows no rows"        "0 0 0" "$(shown 61) $(shown 63) $(shown 68)"
 check "  and the path of its table, in part 2" "1" "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "**Table path:** $TABLE_OK")"
 check "  and no MTP path, as it has no MTP head" "0" "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "**MTP path:**")"
 check "  and the last model's two rows are removed" "2" "$(ui_calls 'omc_remove_element')"
@@ -216,6 +220,134 @@ omc_table_cell "$LM_TABLE_ID" 5 "$FABLE"
 omc_run aichat.select.local.model.delete
 check "the model is gone"                  "absent" "$([ -e "$FABLE" ] && echo present || echo absent)"
 check "  and so are its links"             "" "$(links list "$FABLE")"
+
+section "a DFlash drafter fits by llama.cpp's own checks"
+# A model of 8 blocks, width 16, and a vocabulary of 10 tokens.
+TOK="@tokenizer.ggml.model=str:gpt2"
+BOS="@tokenizer.ggml.bos_token_id=u32:1"
+EOS="@tokenizer.ggml.eos_token_id=u32:2"
+ADD_BOS="@tokenizer.ggml.add_bos_token=bool:true"
+VOCAB="@tokenizer.ggml.tokens=strs:t0,t1,t2,t3,t4,t5,t6,t7,t8,t9"
+GLIM="$MODELS/glim/Glim-Q4.gguf"
+make_gguf "$GLIM" "@general.architecture=str:glim" "@glim.embedding_length=u32:16" \
+    "@glim.block_count=u32:8" "$TOK" "$BOS" "$EOS" "$ADD_BOS" "$VOCAB" "token_embd.weight:0"
+# drafter <file> <spec>... - a drafter of the model's width and vocabulary, reading layers 1, 3
+# and 7, with the specs given added (a key given twice: the later one is read).
+drafter() { _out="$1"; shift; make_gguf "$_out" "@general.architecture=str:dflash" \
+    "@dflash.embedding_length=u32:16" "@dflash.target_layers=i32s:1,3,7" \
+    "$TOK" "$BOS" "$EOS" "$ADD_BOS" "$VOCAB" "$@" "fc.weight:0" "blk.0.attn_q.weight:64"; }
+DRAFT_OK="$MODELS/glim/dflash-Glim.gguf"
+drafter "$DRAFT_OK"
+DRAFT_HEAD="$MODELS/drafters/dflash-head.gguf"
+drafter "$DRAFT_HEAD" "@tokenizer.ggml.tokens=strs:x0,x1,x2,x3,x4,t5,t6,t7,t8,t9"
+DRAFT_LONGER="$MODELS/drafters/dflash-longer.gguf"
+drafter "$DRAFT_LONGER" "@tokenizer.ggml.tokens=strs:t0,t1,t2,t3,t4,t5,t6,t7,t8,t9,t10,t11"
+DRAFT_VOCAB="$MODELS/drafters/dflash-vocab.gguf"
+drafter "$DRAFT_VOCAB" "@tokenizer.ggml.tokens=strs:t0,t1,t2,t3,t4,t5,XX,t7,t8,t9"
+DRAFT_BOS="$MODELS/drafters/dflash-bos.gguf"
+drafter "$DRAFT_BOS" "@tokenizer.ggml.bos_token_id=u32:3"
+DRAFT_TOKENIZER="$MODELS/drafters/dflash-tokenizer.gguf"
+drafter "$DRAFT_TOKENIZER" "@tokenizer.ggml.model=str:llama"
+DRAFT_WIDE="$MODELS/drafters/dflash-wide.gguf"
+drafter "$DRAFT_WIDE" "@dflash.embedding_length=u32:32"
+DRAFT_DEEP="$MODELS/drafters/dflash-deep.gguf"
+drafter "$DRAFT_DEEP" "@dflash.target_layers=i32s:1,8"
+check "the same vocabulary, width and layers fit" "dflash-Glim.gguf " \
+    "$(fits drafter "$GLIM" -- "$DRAFT_OK" "$DRAFT_VOCAB" "$DRAFT_BOS" "$DRAFT_TOKENIZER" "$DRAFT_WIDE" "$DRAFT_DEEP")"
+# llama-server asserts a DFlash drafter names target layers; one without would abort it.
+DRAFT_NOLAYERS="$MODELS/drafters/dflash-nolayers.gguf"
+make_gguf "$DRAFT_NOLAYERS" "@general.architecture=str:dflash" "@dflash.embedding_length=u32:16" \
+    "$TOK" "$BOS" "$EOS" "$ADD_BOS" "$VOCAB" "fc.weight:0" "blk.0.attn_q.weight:64"
+check "  but not one that names no target layers" "" "$(fits drafter "$GLIM" -- "$DRAFT_NOLAYERS")"
+check "  tokens before id 5 are not compared, as llama.cpp does not" "dflash-head.gguf " \
+    "$(fits drafter "$GLIM" -- "$DRAFT_HEAD")"
+check "  and a vocabulary a few tokens longer fits" "dflash-longer.gguf " \
+    "$(fits drafter "$GLIM" -- "$DRAFT_LONGER")"
+check "a drafter fits no other model" "" "$(fits drafter "$GEMMA" -- "$DRAFT_OK")"
+check "nor serves as a table or an MTP head" " " \
+    "$(fits table "$GLIM" -- "$DRAFT_OK") $(fits mtp "$GLIM" -- "$DRAFT_OK")"
+check "a model is no drafter" "" "$(fits drafter "$GLIM" -- "$GLIM" "$GEMMA")"
+check "the drafter's role" "drafter" "$(fact "$DRAFT_OK" role)"
+
+section "Model Info offers a drafter that fits"
+pick "$GLIM"
+check "the drafter row is shown"            "1" "$(shown 68)"
+check "  asking for a GGUF file"            "1" "$(cad_has "$(row 68)" "DFlash drafter GGUF:")"
+check "  offering the drafters that fit"    "1 1 0" \
+    "$(cad_has "$(row 68)" "dflash-Glim") $(cad_has "$(row 68)" "dflash-longer") $(cad_has "$(row 68)" "dflash-vocab")"
+check "  set to None"                       "__none__" "$(ui_value 69)"
+check "Model Info says one fits"            "1" \
+    "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "**DFlash drafter:** one on this Mac fits this model, not linked")"
+check "  and what a drafter is"             "1" \
+    "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "A drafter is a small companion model")"
+check "Continue is on: the model loads without one" "1" "$(ui_enabled "$LM_LOAD_BUTTON_ID")"
+check "a model no drafter fits shows no drafter row" "0" \
+    "$(pick "$MODELS/base/Base-00001-of-00002.gguf"; shown 68)"
+
+section "choosing a drafter links it, and the launch loads it as a model of its own"
+pick "$GLIM"
+chains_reset
+omc_control 69 "$DRAFT_OK"
+omc_run aichat.select.local.model.helper.drafter
+check "the link is stored"                  "drafter	ok	$DRAFT_OK" "$(links list "$GLIM")"
+check "the facts name it"                   "$DRAFT_OK" "$(fact "$GLIM" drafter_file)"
+check "  and count its size"                "$(/usr/bin/stat -f%z "$DRAFT_OK")" "$(fact "$GLIM" helper_bytes)"
+check "  but do not read it as a part of the model" "model 0 0" \
+    "$(fact "$GLIM" role) $(fact "$GLIM" mtp) $(fact "$GLIM" lazy_bytes)"
+check "it is no --shard file"               "" "$(cad_model_call gguf_helper_files "$GLIM")"
+check "the launch loads it as the drafter"  "--spec-type draft-dflash --spec-draft-model $DRAFT_OK --spec-draft-n-max 7" \
+    "$(cad_model_call eval "gguf_drafter_args \"\$(gguf_drafter_file '$GLIM')\"" | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
+check "the relaunch without speculative decoding leaves it out" "" \
+    "$(LAUNCH_SKIP_MTP=true cad_model_call gguf_drafter_file "$GLIM")"
+# llama-server fits the model without the drafter, so the memory it leaves free includes it.
+fit_target() { cad_call_lib aichat.server.library.sh eval "scan_engine_footprints() { echo '0 0'; }; compute_server_memory_args '$1'" 2>/dev/null | /usr/bin/sed -n 's/.*--fit-target \([0-9]*\).*/\1/p'; }
+with_drafter="$(fit_target "$GLIM")"
+links unset "$GLIM" drafter
+without_drafter="$(fit_target "$GLIM")"
+links set "$GLIM" drafter "$DRAFT_OK"
+check "the memory left free grows by the drafter and 1 GiB for its context" "1024" \
+    "$(( ${with_drafter:-0} - ${without_drafter:-0} ))"
+# The benchmark loads no drafter, and asks for its memory arguments with LAUNCH_SKIP_MTP set.
+bench_target="$(cad_call_lib aichat.server.library.sh eval "LAUNCH_SKIP_MTP=true; scan_engine_footprints() { echo '0 0'; }; compute_server_memory_args '$GLIM'" 2>/dev/null | /usr/bin/sed -n 's/.*--fit-target \([0-9]*\).*/\1/p')"
+check "  but not for a launch without it, such as the benchmark's" "${without_drafter:-none}" "${bench_target:-empty}"
+ui_reset
+omc_drain_chain
+check "Model Info names the drafter"        "1" \
+    "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "**DFlash drafter:** dflash-Glim")"
+check "  says chats use it"                 "1" "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "chats use it to generate faster")"
+check "  and gives its path"                "1" "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "**Drafter path:** $DRAFT_OK")"
+check "the Picker shows the link"           "$DRAFT_OK" "$(ui_value 69)"
+"$PY" -I -B "$SANDBOX_TOOL" llama --engine-dir "$OMC_APP_BUNDLE_PATH/Contents/Support/Llama.cpp" \
+    --model "$GLIM" --helper "$DRAFT_OK" --port 8123 --out "$PROFILE" 2>/dev/null
+check "the engine's sandbox may read it"    "1" "$(/usr/bin/grep -c "literal \"$DRAFT_OK\"" "$PROFILE")"
+
+section "a drafter made for another model is refused"
+alerts_reset
+alert_answers_reset
+omc_dialog_answer choose_file "$DRAFT_VOCAB"
+omc_run aichat.select.local.model.helper.choose.drafter
+check "the alert says why"                  "1" "$(alerts_mention "it was made for another model")"
+check "the link is unchanged"               "drafter	ok	$DRAFT_OK" "$(links list "$GLIM")"
+omc_dialog_answer choose_file "$DRAFT_LONGER"
+omc_run aichat.select.local.model.helper.choose.drafter
+check "Choose... links one that fits"       "drafter	ok	$DRAFT_LONGER" "$(links list "$GLIM")"
+
+section "deleting a linked drafter says the model loads without it"
+ui_reset
+alerts_reset
+alert_answers_reset
+alert_answer 1
+omc_table_cell "$LM_TABLE_ID" 5 "$DRAFT_LONGER"
+omc_run aichat.select.local.model.delete
+check "the alert says so"                   "1" \
+    "$(alerts_mention "Glim-Q4 uses dflash-longer.gguf to generate faster, and will load without it")"
+check "  and Cancel keeps it"               "present" "$([ -e "$DRAFT_LONGER" ] && echo present || echo absent)"
+alerts_reset
+alert_answers_reset
+alert_answer 0
+omc_table_cell "$LM_TABLE_ID" 5 "$GLIM"
+omc_run aichat.select.local.model.delete
+check "deleting the model drops its drafter link" "" "$(links list "$GLIM")"
 
 /bin/rm -rf "$MODELS" "$STORE"
 

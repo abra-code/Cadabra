@@ -57,13 +57,13 @@ tools() { cad_model_call model_supports_tools "$1" gguf; echo $?; }
 
 section "the reader's answers"
 check "a model with an MTP head" \
-    "tools=false lazy_bytes=0 mtp=1 arch=qwen4exp context_length=262144 role=model needs_table=0 mtp_missing=0 helper_bytes=0 table_file= mtp_file= " "$(facts "$DIR/mtp.gguf")"
+    "tools=false lazy_bytes=0 mtp=1 arch=qwen4exp context_length=262144 role=model needs_table=0 mtp_missing=0 helper_bytes=0 table_file= mtp_file= drafter_file= " "$(facts "$DIR/mtp.gguf")"
 check "a file it cannot read gets the safe answers" \
-    "tools=false lazy_bytes=0 mtp=0 arch= context_length= role=model needs_table=0 mtp_missing=0 helper_bytes=0 table_file= mtp_file= " "$(facts "$DIR/broken.gguf")"
+    "tools=false lazy_bytes=0 mtp=0 arch= context_length= role=model needs_table=0 mtp_missing=0 helper_bytes=0 table_file= mtp_file= drafter_file= " "$(facts "$DIR/broken.gguf")"
 check "  and so does an empty one" \
-    "tools=false lazy_bytes=0 mtp=0 arch= context_length= role=model needs_table=0 mtp_missing=0 helper_bytes=0 table_file= mtp_file= " "$(facts "$DIR/empty.gguf")"
+    "tools=false lazy_bytes=0 mtp=0 arch= context_length= role=model needs_table=0 mtp_missing=0 helper_bytes=0 table_file= mtp_file= drafter_file= " "$(facts "$DIR/empty.gguf")"
 check "  and a missing one" \
-    "tools=false lazy_bytes=0 mtp=0 arch= context_length= role=model needs_table=0 mtp_missing=0 helper_bytes=0 table_file= mtp_file= " "$(facts "$DIR/absent.gguf")"
+    "tools=false lazy_bytes=0 mtp=0 arch= context_length= role=model needs_table=0 mtp_missing=0 helper_bytes=0 table_file= mtp_file= drafter_file= " "$(facts "$DIR/absent.gguf")"
 "$PY" -I -B "$READER" facts "$DIR/broken.gguf" > /dev/null 2>&1
 check "  with status 0, so a caller reads the answers" "0" "$?"
 check "dump lists the keys" "1" \

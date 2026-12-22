@@ -10,8 +10,13 @@
 # to llama-server with --shard, and gguf_info.py reads it as one more part of the model, so the
 # warning icon goes and Continue comes back.
 #
+# A DFlash drafter is offered the same way, but only when one on this Mac fits the model or one
+# is linked: nothing in a model's own header says that a drafter exists for it, so there is
+# nothing to report missing. The launch passes a linked drafter with --spec-draft-model.
+#
 # A link is the user's choice, never made automatically: a full fine-tune may need its own
-# table rather than its base model's, and only its model card says so.
+# table rather than its base model's, and only its model card says so. A drafter costs memory,
+# about 2 GB for a 30B model's, which the user may rather keep.
 #
 # Sourced by selection.changed (to paint the rows) and the four handlers of the rows.
 source "$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/aichat.model.library.sh"
@@ -24,6 +29,9 @@ HELPER_MTP_ROW_ID=63
 HELPER_MTP_PICKER_ID=64
 HELPER_TABLE_CHOOSE_ID=66
 HELPER_MTP_CHOOSE_ID=67
+HELPER_DRAFTER_ROW_ID=68
+HELPER_DRAFTER_PICKER_ID=69
+HELPER_DRAFTER_CHOOSE_ID=70
 HELPER_NONE_TAG="__none__"
 
 # helper_painted_key <window> <role> -> the pasteboard key holding the model whose row for <role>
@@ -37,14 +45,14 @@ helper_painted_key() {
 # exactly when its painted key names a model.
 helper_remove_rows() {
     local _role
-    for _role in table mtp; do
+    for _role in table mtp drafter; do
         local _key="$(helper_painted_key "$1" "$_role")"
         [ -n "$(pb_get "$_key")" ] || continue
-        if [ "$_role" = "table" ]; then
-            "$dialog_tool" "$1" "$HELPER_TABLE_ROW_ID" omc_remove_element
-        else
-            "$dialog_tool" "$1" "$HELPER_MTP_ROW_ID" omc_remove_element
-        fi
+        case "$_role" in
+            table) "$dialog_tool" "$1" "$HELPER_TABLE_ROW_ID" omc_remove_element ;;
+            mtp)   "$dialog_tool" "$1" "$HELPER_MTP_ROW_ID" omc_remove_element ;;
+            *)     "$dialog_tool" "$1" "$HELPER_DRAFTER_ROW_ID" omc_remove_element ;;
+        esac
         pb_set "$_key" ""
     done
 }
@@ -82,7 +90,8 @@ helper_link_of() {
 
 # helper_paint_role <window> <model> <role> <needed> -> inserts the role's row when the model
 # needs the part or has a link, with its Picker filled, and sets HELPER_INFO_ROW (the Model Info line) and HELPER_INFO_NOTE (prose for below,
-# or nothing). <needed> is 1 when the model lacks the part (needs_table, mtp_missing).
+# or nothing). <needed> is 1 when the model lacks the part (needs_table, mtp_missing), or "offer"
+# for a part it can do without (the drafter): the row is then shown only when a file fits.
 HELPER_INFO_ROW=""
 HELPER_INFO_NOTE=""
 helper_paint_role() {
@@ -92,8 +101,9 @@ helper_paint_role() {
     local _needed="$4"
     local _row_id _picker_id _choose_id
     case "$_role" in
-        table) _row_id=$HELPER_TABLE_ROW_ID; _picker_id=$HELPER_TABLE_PICKER_ID; _choose_id=$HELPER_TABLE_CHOOSE_ID ;;
-        *)     _row_id=$HELPER_MTP_ROW_ID;   _picker_id=$HELPER_MTP_PICKER_ID;   _choose_id=$HELPER_MTP_CHOOSE_ID ;;
+        table)   _row_id=$HELPER_TABLE_ROW_ID;   _picker_id=$HELPER_TABLE_PICKER_ID;   _choose_id=$HELPER_TABLE_CHOOSE_ID ;;
+        drafter) _row_id=$HELPER_DRAFTER_ROW_ID; _picker_id=$HELPER_DRAFTER_PICKER_ID; _choose_id=$HELPER_DRAFTER_CHOOSE_ID ;;
+        *)       _row_id=$HELPER_MTP_ROW_ID;     _picker_id=$HELPER_MTP_PICKER_ID;     _choose_id=$HELPER_MTP_CHOOSE_ID ;;
     esac
     local _label="$(gguf_role_label "$_role")"
     HELPER_INFO_ROW=""
@@ -101,9 +111,10 @@ helper_paint_role() {
     local _link="$(helper_link_of "$_model" "$_role")"
     local _state="${_link%%	*}"
     local _linked="${_link#*	}"
-    [ -z "$_link" ] && [ "$_needed" != "1" ] && return 0
+    [ -z "$_link" ] && [ "$_needed" != "1" ] && [ "$_needed" != "offer" ] && return 0
 
     local _candidates="$(gguf_helper_candidates "$_model" "$_role")"
+    [ -z "$_link" ] && [ "$_needed" = "offer" ] && [ -z "$_candidates" ] && return 0
     local _options="["
     local _sep=""
     local _candidate
@@ -137,6 +148,9 @@ EOF
     case "$_state" in
         ok)
             HELPER_INFO_ROW="**${_label}:** $(helper_file_label "$_linked")"
+            if [ "$_role" = "drafter" ]; then
+                HELPER_INFO_ROW="${HELPER_INFO_ROW}, chats use it to generate faster"
+            fi
             return 0 ;;
         missing)
             HELPER_INFO_ROW="**${_label}:** the linked file is missing"
@@ -145,14 +159,16 @@ EOF
             HELPER_INFO_ROW="**${_label}:** the linked file has changed"
             HELPER_INFO_NOTE="The ${_label} linked to this model is not the file that was linked: its size is different. Choose it again below if it is still the right one." ;;
         *)
-            if [ "$_role" = "table" ]; then
-                HELPER_INFO_ROW="**${_label}:** missing"
-            else
-                HELPER_INFO_ROW="**MTP:**      not in this file"
-            fi ;;
+            case "$_role" in
+                table)   HELPER_INFO_ROW="**${_label}:** missing" ;;
+                drafter) HELPER_INFO_ROW="**${_label}:** one on this Mac fits this model, not linked" ;;
+                *)       HELPER_INFO_ROW="**MTP:**      not in this file" ;;
+            esac ;;
     esac
     [ -n "$_link" ] && return 0
-    if [ "$_role" = "table" ]; then
+    if [ "$_role" = "drafter" ]; then
+        HELPER_INFO_NOTE="A DFlash drafter on this Mac was made for this model. A drafter is a small companion model: it guesses the next several words in one quick step, and this model then checks all the guesses at once and keeps the ones it would have written itself. Answers stay the same, only faster, often about twice as fast. It takes extra memory, about the size of its file. To use it, choose it below; the model also loads without it."
+    elif [ "$_role" = "table" ]; then
         HELPER_INFO_NOTE="This model loads only with its embedding table, which was published as a separate GGUF file."
         if [ -n "$_candidates" ]; then
             HELPER_INFO_NOTE="${HELPER_INFO_NOTE} Choose it below: the files listed fit this model. A base model's table suits a fine-tune that did not retrain its embeddings, such as a LoRA distill; the model card says."
@@ -180,8 +196,10 @@ helper_apply() {
         return 0
     fi
     # llama-server splits a --shard value at its commas (a list of files), so such a path
-    # would reach it as two files that do not exist.
-    case "$_file" in
+    # would reach it as two files that do not exist. A drafter goes in with --spec-draft-model,
+    # one path.
+    case "$_role:$_file" in
+        drafter:*) ;;
         *,*)
             "$alert" --level caution --title "$APPLET_NAME" --ok "OK" \
                 "\"${_file##*/}\" cannot be linked: llama-server takes the helper files as a list separated by commas, so it cannot load a file whose path has a comma. Rename the file or its folder, then choose it again."
@@ -190,6 +208,12 @@ helper_apply() {
     esac
     local _fits
     _fits="$(gguf_helper_fits "$_model" "$_role" "$_file")"
+    if [ -z "$_fits" ] && [ "$_role" = "drafter" ]; then
+        "$alert" --level caution --title "$APPLET_NAME" --ok "OK" \
+            "\"${_file##*/}\" cannot serve \"$(model_display_label "$_model")\" as its ${_label}: it is not a DFlash drafter, or it was made for another model. A drafter must share this model's vocabulary and size, and read layers this model has."
+        helper_refresh "$_uuid" "$_model"
+        return 1
+    fi
     if [ -z "$_fits" ]; then
         "$alert" --level caution --title "$APPLET_NAME" --ok "OK" \
             "\"${_file##*/}\" cannot serve \"$(model_display_label "$_model")\" as its ${_label}: llama.cpp would refuse it, because its tensors do not have the shape this model needs."

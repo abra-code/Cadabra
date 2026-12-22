@@ -13,6 +13,10 @@ Some models are published without part of what they load: the per-layer lookup t
 adds with --shard. A link says which file a model uses for each role; gguf_info.py reads the
 linked files as more parts of the model, and the launch passes them to llama-server.
 
+A DFlash drafter (role "drafter") is a small model of its own, made for one particular model,
+that drafts several tokens ahead for it to check, so it generates faster. It is linked the same
+way, but llama-server loads it with --spec-draft-model, and gguf_info.py counts only its size.
+
 The store is a JSON file:
   {"version": 1,
    "models": {"<model path>": {"real": "<its real path>",
@@ -38,7 +42,7 @@ import os
 import sys
 import tempfile
 
-ROLES = ("table", "mtp")
+ROLES = ("table", "mtp", "drafter")
 
 
 def load(store):
@@ -119,13 +123,13 @@ def links_of(data, model):
     return found
 
 
-def usable_helpers(store, model):
-    """The paths of the model's usable helpers; none when the store cannot be read."""
+def usable_links(store, model):
+    """[(role, path)] of the model's usable helpers; none when the store cannot be read."""
     try:
         data = load(store)
     except ValueError:
         return []
-    return [path for _, state, path in links_of(data, model) if state == "ok"]
+    return [(role, path) for role, state, path in links_of(data, model) if state == "ok"]
 
 
 def cmd_set(store, model, role, helper):
