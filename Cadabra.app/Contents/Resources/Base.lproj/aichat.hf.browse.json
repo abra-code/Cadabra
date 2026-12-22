@@ -231,6 +231,27 @@
                 "alignment": "leading"
               }
             }
+          },
+          {
+            "type": "Toggle",
+            "id": 215,
+            "properties": {
+              "title": "Also download its DFlash drafter",
+              "isOn": false,
+              "disabled": true,
+              "style": "checkbox",
+              "help": "A DFlash drafter is a small companion model made for one particular model. It guesses several words ahead and the model checks the guesses all at once, so the model writes about twice as fast on the GPU with the same answers. It is linked to the model after the download; Model Info in Local Models can change that."
+            }
+          },
+          {
+            "type": "Text",
+            "id": 217,
+            "properties": {
+              "text": "",
+              "font": "caption",
+              "foregroundStyle": "secondary",
+              "frame": { "maxWidth": "infinity", "alignment": "leading" }
+            }
           }
         ]
       },

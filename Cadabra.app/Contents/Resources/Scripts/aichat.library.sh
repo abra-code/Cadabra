@@ -664,6 +664,32 @@ gguf_drafter_args() {
     printf '%s\n' --spec-type draft-dflash --spec-draft-model "$1" --spec-draft-n-max "$GGUF_DRAFTER_DRAFT_MAX"
 }
 
+# The memory rule of the launch (compute_server_memory_args, aichat.server.library.sh), in MiB of
+# a Mac with <ram mib>: the most the GPU may take (cap), and what is always left free (reserve).
+memory_cap_mib() { printf '%s\n' $(( $1 * 74 / 100 )); }
+memory_reserve_mib() {
+    local _reserve=$(( $1 / 8 ))
+    [ "$_reserve" -lt 2048 ] && _reserve=2048
+    [ "$_reserve" -gt 6144 ] && _reserve=6144
+    printf '%s\n' "$_reserve"
+}
+
+# gguf_drafter_need_mib <model bytes> <drafter bytes> -> about how much memory the model takes on
+# the GPU with its DFlash drafter: both files, the drafter's 1 GiB for its context and buffers
+# (compute_server_memory_args), and 1 GiB for the model's own context at the shortest the launch
+# lets --fit shrink it to (--fit-ctx 8192).
+gguf_drafter_need_mib() {
+    printf '%s\n' $(( $1 / 1048576 + $2 / 1048576 + 1024 + 1024 ))
+}
+
+# gguf_drafter_budget_mib -> what this Mac lets a model use on the GPU with nothing else loaded.
+gguf_drafter_budget_mib() {
+    local _bytes="$(/usr/sbin/sysctl -n hw.memsize 2>/dev/null)"
+    case "$_bytes" in ''|*[!0-9]*) printf '0\n'; return 0 ;; esac
+    local _ram=$(( _bytes / 1048576 ))
+    printf '%s\n' $(( $(memory_cap_mib "$_ram") - $(memory_reserve_mib "$_ram") ))
+}
+
 # gguf_helper_candidates <model> <role> -> the GGUF files under the model folders that can serve
 # <model> as its <role> (gguf-info fits: the shapes llama.cpp requires), one path per line.
 # The model's own parts are not candidates. Reads every other file's header once.

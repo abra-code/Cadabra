@@ -33,6 +33,9 @@ if [ -z "$repo_id" ]; then
     "$dialog_tool" "$window_uuid" $QUANT_INFO_ID ""
     "$dialog_tool" "$window_uuid" $HF_LINK_ID omc_hide
     pb_set "$PB_FORMAT" ""
+    pb_set "$(hf_drafter_key)" ""
+    pb_set "$(hf_row_bytes_key)" ""
+    hf_drafter_off ""
     hf_detail_epoch_bump >/dev/null
     exit 0
 fi
@@ -42,6 +45,9 @@ fi
 "$dialog_tool" "$window_uuid" $QUANT_TABLE_ID omc_table_remove_all_rows
 "$dialog_tool" "$window_uuid" $QUANT_INFO_ID ""
 "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Loading model info…"
+pb_set "$(hf_drafter_key)" ""
+pb_set "$(hf_row_bytes_key)" ""
+hf_drafter_off ""
 
 # Claim the latest detail epoch. The ?blobs=true fetch below can take seconds; if a later
 # selection or a list reload (sort/search/source) bumps the epoch meanwhile, our results are
@@ -182,14 +188,20 @@ if [ "$fmt" = "gguf" ]; then
         return 1
     }
 
-    # Pass 2: one row per model. A split model (see "Split GGUF models" in aichat.library.sh) is
+    # Pass 2: one row per model, then the DFlash drafters (hf_is_drafter_name), labeled as such and
+    # listed after the models, as the local picker lists helpers: the listing used to show one
+    # as if it were one more quant. The first is the one offered with each quant. A split model (see "Split GGUF models" in aichat.library.sh) is
     # one row: its first part's path in column 3, which is what download.sh fetches the others
     # beside, and the size of all its parts, which is what the user is about to download and
     # load. The other parts get no row; they are not models of their own.
     buf2=""
+    drafter_rows=""
+    drafter=""
+    row_bytes=""
     while IFS="$tab" read -r fsize fname; do
         [ -n "$fname" ] || continue
         display_name="$fname"
+        is_drafter=0
         case "$fname" in
             *$GGUF_SPLIT_SUFFIX_GLOB)
                 gguf_is_extra_part "$fname" && continue
@@ -211,15 +223,33 @@ if [ "$fmt" = "gguf" ]; then
                 [ "$missing_parts" -gt 0 ] && \
                     display_name="${fname%$GGUF_SPLIT_SUFFIX_GLOB} (${total_parts} parts, ${missing_parts} missing from the repository)"
                 ;;
+            *)
+                hf_is_drafter_name "$fname" && is_drafter=1 ;;
         esac
         if [ "$fsize" -gt 0 ] 2>/dev/null; then
             size_disp="$(printf "%.1f GB" "$(echo "scale=4; $fsize/1073741824" | /usr/bin/bc -l 2>/dev/null)")"
         else
             size_disp="? GB"
         fi
+        if [ "$is_drafter" = 1 ]; then
+            drafter_rows="${drafter_rows}DFlash drafter: ${display_name}	${size_disp}	${fname}
+"
+            [ -n "$drafter" ] || drafter="${fsize}${tab}${fname}"
+            continue
+        fi
         buf2="${buf2}${display_name}	${size_disp}	${fname}
 "
+        row_bytes="${row_bytes}${fsize}${tab}${fname}
+"
     done <<< "$gguf_list"
+    buf2="${buf2}${drafter_rows}"
+    pb_set "$(hf_row_bytes_key)" "$row_bytes"
+    pb_set "$(hf_drafter_key)" "$drafter"
+    if [ -n "$drafter" ]; then
+        "$dialog_tool" "$window_uuid" $HF_DRAFTER_NOTE_ID "This repository has a DFlash drafter. Select a quantization to see whether to download it too."
+    else
+        "$dialog_tool" "$window_uuid" $HF_DRAFTER_NOTE_ID "This repository has no DFlash drafter."
+    fi
     if [ -n "$buf2" ]; then
         printf "%s" "$buf2" | "$dialog_tool" "$window_uuid" $QUANT_TABLE_ID omc_table_set_rows_from_stdin
         echo "Populated quant table"
@@ -231,6 +261,7 @@ fi
 # ── MLX: display-only file manifest; Download acts on the whole repo (enabled now) ────────────
 if [ "$fmt" = "mlx" ]; then
     "$dialog_tool" "$window_uuid" $QUANT_LABEL_ID "Model Files"
+    hf_drafter_off "DFlash drafters are for GGUF models; this repository has none."
     buf2=""
     j=0
     weights_bytes=0

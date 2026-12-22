@@ -39,6 +39,9 @@ fi
 # leave Download spuriously enabled.
 hf_detail_epoch_bump >/dev/null
 pb_set "$PB_FORMAT" ""
+pb_set "$(hf_drafter_key)" ""
+pb_set "$(hf_row_bytes_key)" ""
+hf_drafter_off ""
 "$dialog_tool" "$window_uuid" $QUANT_TABLE_ID omc_table_remove_all_rows
 "$dialog_tool" "$window_uuid" $QUANT_LABEL_ID "Model Files"
 "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Select a model to see details."

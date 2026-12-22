@@ -111,3 +111,36 @@ hf_fetch_rows() {
     rm -f "$tmp_g" "$tmp_m"
     return 0
 }
+
+# -- DFlash drafters in the download pane --------------------------------------
+# A DFlash drafter is a small model made for one particular model (gguf_drafter_file in
+# aichat.library.sh). A repository that publishes one beside its quants (Muse Glimmer) gets it
+# offered with each quant: the checkbox under the quant list, checked when the model and the
+# drafter fit the GPU together, and the drafter linked to the model after the download. The
+# checkbox stays in place, disabled with the reason after it, when there is nothing to offer.
+HF_DRAFTER_TOGGLE_ID=215
+HF_DRAFTER_NOTE_ID=217
+
+# hf_drafter_key -> the pasteboard key holding the selected repository's drafter, as
+# "<bytes><TAB><path in the repository>", or empty for none.
+hf_drafter_key() { printf 'hf_drafter_%s\n' "$OMC_ACTIONUI_WINDOW_UUID"; }
+
+# hf_row_bytes_key -> the pasteboard key holding each quant row's size, "<bytes><TAB><path>" per
+# line: what the pane shows rounded, for the memory check.
+hf_row_bytes_key() { printf 'hf_row_bytes_%s\n' "$OMC_ACTIONUI_WINDOW_UUID"; }
+
+# hf_is_drafter_name <path> -> status 0 when the file's name says it is a DFlash drafter. The
+# repository listing gives names only; the file's header confirms it once it is here
+# (gguf_helper_fits), before it is linked.
+hf_is_drafter_name() {
+    case "${1##*/}" in *[Dd][Ff][Ll][Aa][Ss][Hh]*) return 0 ;; esac
+    return 1
+}
+
+# hf_drafter_off <note> -> the checkbox unchecked and disabled, with <note> after it.
+hf_drafter_off() {
+    local _tool="$OMC_OMC_SUPPORT_PATH/omc_dialog_control"
+    "$_tool" "$OMC_ACTIONUI_WINDOW_UUID" $HF_DRAFTER_TOGGLE_ID false
+    "$_tool" "$OMC_ACTIONUI_WINDOW_UUID" $HF_DRAFTER_TOGGLE_ID omc_disable
+    "$_tool" "$OMC_ACTIONUI_WINDOW_UUID" $HF_DRAFTER_NOTE_ID "$1"
+}

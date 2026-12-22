@@ -13,6 +13,7 @@
 #          operation, with disk + RAM preflight and a shard-completeness check.
 
 source "$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/aichat.model.library.sh"
+source "$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/aichat.hf.browse.library.sh"
 
 echo "[$(/usr/bin/basename "$0")]"
 
@@ -101,13 +102,17 @@ cleanup_dl_state() {
 
 stop_requested() { [ "$(pb_get "$PB_DL_STOP")" = "1" ]; }
 
+# STOP_DETAIL: a sentence added to "Download stopped." for what the stop leaves behind (set while
+# a model's DFlash drafter downloads, after the model itself is complete).
+STOP_DETAIL=""
+
 # stop_exit <log-msg> - user-Stop epilogue. The browser stays open for further downloads
 # now, so a Stop must restore the idle UI instead of leaving a stale progress bar and a
 # disabled Download button behind.
 stop_exit() {
     echo "$1"
     reset_ui
-    "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Download stopped."
+    "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Download stopped.${STOP_DETAIL}"
     exit 0
 }
 
@@ -122,14 +127,40 @@ stop_exit() {
 # are already on.
 download_finished() {
     reset_ui
+    local _more=""
+    [ -n "$2" ] && _more=" $2"
     hf_first_run_armed_for "$window_uuid"
     if [ $? -eq 0 ]; then
-        "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Downloaded \"$1\".
+        "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Downloaded \"$1\".${_more}
 
 Close this window to pick it from the Local Models list and start chatting."
     else
-        "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Downloaded. Load \"$1\" from the model picker (Select Model) when you want to chat with it."
+        "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Downloaded.${_more} Load \"$1\" from the model picker (Select Model) when you want to chat with it."
     fi
+}
+
+# link_downloaded_drafter <model> <drafter> -> links the DFlash drafter downloaded with <model>
+# to it, as choosing it under Model Info does, once its header confirms it was made for this
+# model (gguf_helper_fits). Prints one sentence for the pane: linked, or why not.
+link_downloaded_drafter() {
+    if [ ! -x "$GGUF_INFO_TOOL" ]; then
+        echo "Its DFlash drafter was downloaded but could not be checked, so it was not linked: link it under Model Info in Local Models."
+        return 1
+    fi
+    local _fits
+    _fits="$(gguf_helper_fits "$1" drafter "$2")"
+    if [ -z "$_fits" ]; then
+        echo "Its DFlash drafter was downloaded, but the file says it was made for another model, so it was not linked."
+        return 1
+    fi
+    helper_links set "$1" drafter "$2"
+    local _status=$?
+    if [ "$_status" -ne 0 ]; then
+        echo "Its DFlash drafter was downloaded, but the link could not be saved: link it under Model Info in Local Models."
+        return 1
+    fi
+    echo "Its DFlash drafter is linked to it."
+    return 0
 }
 
 # ══ Staged transfers ══════════════════════════════════════════════════════════
@@ -424,6 +455,20 @@ download_gguf() {
     local part_count="$(printf '%s\n' "$parts" | /usr/bin/awk 'NF { n++ } END { print n + 0 }')"
     echo "Destination: $dest_path  (${part_count} file(s))"
 
+    # The repository's DFlash drafter, when its box is checked for a model (not for the drafter
+    # itself): fetched after the model's parts, through the same probe, disk check and staged
+    # transfer, then linked (link_downloaded_drafter). part_count stays the model's own.
+    local tab="$(printf '\t')"
+    local drafter_path=""
+    if [ "${OMC_ACTIONUI_VIEW_215_VALUE:-false}" = "true" ] && ! hf_is_drafter_name "$filename"; then
+        local drafter_entry="$(pb_get "$(hf_drafter_key)")"
+        [ -n "$drafter_entry" ] && drafter_path="${drafter_entry#*$tab}"
+    fi
+    local files="$parts"
+    [ -n "$drafter_path" ] && files="${parts}
+${drafter_path}"
+    echo "Drafter: ${drafter_path:-none}"
+
     # Commit to a download: make the window cancellable for the whole operation.
     trap cleanup_dl_state EXIT
     pb_set "$PB_DL_DEST" "$dest_path"
@@ -439,7 +484,6 @@ download_gguf() {
     # ETag or checksum not declared.
     "$dialog_tool" "$window_uuid" $DOWNLOAD_BTN_ID omc_disable
     "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Checking download size…"
-    local tab="$(printf '\t')"
     local plan=""
     local total_bytes=0
     local sizes_known=1
@@ -461,6 +505,12 @@ download_gguf() {
         # split model that means it can never be downloaded whole, so refuse before fetching
         # anything: parts fetched for a model that cannot complete are GBs nothing lists, loads
         # or deletes. Other failures (network) go on as before and fail, resumably, in transfer.
+        if [ "$part" = "$drafter_path" ] && [ "$probe_rc" = 22 ]; then
+            echo "probe of the drafter ${part} failed with HTTP error - refusing, as asked for both"
+            reset_ui
+            "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Its DFlash drafter (${part##*/}) is not available from Hugging Face. Nothing was downloaded. Uncheck the drafter box to download the model alone."
+            exit 1
+        fi
         if [ "$part_count" -gt 1 ] && [ "$probe_rc" = 22 ]; then
             echo "probe of ${part} failed with HTTP error - refusing a split model that cannot complete"
             reset_ui
@@ -529,12 +579,14 @@ download_gguf() {
         plan="${plan}${part_bytes:--}${tab}${part_id:--}${tab}${part_sha:--}${tab}${part_source:--}${tab}${part}
 "
     done <<EOF
-$parts
+$files
 EOF
 
     if [ "$missing_files" -eq 0 ]; then
         echo "Already cached: $dest_path"
-        "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Already downloaded. Load \"${filename%.gguf}\" from the model picker (Select Model)."
+        local linked_text=""
+        [ -n "$drafter_path" ] && linked_text=" $(link_downloaded_drafter "$dest_path" "${hf_cache}/${drafter_path}")"
+        "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Already downloaded.${linked_text} Load \"${filename%.gguf}\" from the model picker (Select Model)."
         exit 0
     fi
 
@@ -615,7 +667,10 @@ macOS needs free space for swap files and system caches. Free up space and try a
             echo "could not share $part with $part_source - downloading it instead"
         fi
 
-        if [ "$part_count" -gt 1 ]; then
+        if [ "$part" = "$drafter_path" ]; then
+            STOP_DETAIL=" The model is complete and can be loaded; its DFlash drafter was not downloaded or linked."
+            "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Downloading its DFlash drafter, ${part##*/}, from Hugging Face..."
+        elif [ "$part_count" -gt 1 ]; then
             "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Downloading ${part} (part ${index} of ${part_count}) from Hugging Face..."
         else
             "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Downloading ${part} from Hugging Face…"
@@ -645,7 +700,11 @@ macOS needs free space for swap files and system caches. Free up space and try a
             if [ ! -f "${hf_cache}/${part}.part" ]; then
                 retry_text="Select Download again to start this file over."
             fi
-            if [ "$part_count" -gt 1 ]; then
+            if [ "$part" = "$drafter_path" ]; then
+                "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "The model is here, but the download of its DFlash drafter failed (${fetch_detail}).
+
+${retry_text}"
+            elif [ "$part_count" -gt 1 ]; then
                 "$dialog_tool" "$window_uuid" $INFO_TEXT_ID "Download failed on part ${index} of ${part_count} (${fetch_detail}).
 
 ${retry_text}"
@@ -673,7 +732,15 @@ EOF
     fi
 
     echo "Download complete: $dest_path"
-    download_finished "${filename%.gguf}"
+    local drafter_text=""
+    if [ -n "$drafter_path" ]; then
+        if [ -f "${hf_cache}/${drafter_path}" ]; then
+            drafter_text="$(link_downloaded_drafter "$dest_path" "${hf_cache}/${drafter_path}")"
+        else
+            drafter_text="Its DFlash drafter did not arrive; select Download again to fetch it."
+        fi
+    fi
+    download_finished "${filename%.gguf}" "$drafter_text"
 }
 
 # ══ MLX: whole repo tree ══════════════════════════════════════════════════════

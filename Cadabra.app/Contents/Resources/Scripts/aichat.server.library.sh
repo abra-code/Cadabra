@@ -557,11 +557,10 @@ compute_server_memory_args() {
     local ls_bin="$OMC_APP_BUNDLE_PATH/Contents/Support/Llama.cpp/llama-server"
 
     local ram_mib=$(( $(/usr/sbin/sysctl -n hw.memsize) / 1048576 ))
-    local cap_mib=$(( ram_mib * 74 / 100 ))
-
-    local reserve_mib=$(( ram_mib / 8 ))
-    [ "$reserve_mib" -lt 2048 ] && reserve_mib=2048
-    [ "$reserve_mib" -gt 6144 ] && reserve_mib=6144
+    # The two numbers of the rule (aichat.library.sh), shared with the download pane, which
+    # says whether a model fits with its DFlash drafter before it is downloaded.
+    local cap_mib="$(memory_cap_mib "$ram_mib")"
+    local reserve_mib="$(memory_reserve_mib "$ram_mib")"
 
     local others_mib retiring_mib
     read -r others_mib retiring_mib <<EOF
