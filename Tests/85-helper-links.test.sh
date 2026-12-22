@@ -6,7 +6,7 @@
 # role offers the files that fit and links the one chosen (helper_links.py). The launch then
 # passes it to llama-server with --shard, its sandbox may read it, and the model counts it.
 #
-# What "fits" means is llama.cpp's: it checks the table's shape exactly (gguf_info.py fits).
+# What "fits" means is llama.cpp's: it checks the table's shape exactly (gguf-info fits).
 #
 # A DFlash drafter is linked the same way, but no header says a model has one, so its row shows
 # only when a file on this Mac fits; it fits by llama.cpp's vocabulary check, the model's width
@@ -20,7 +20,10 @@ cad_import_ids aichat.select.local.model.selection.changed.sh LM_
 
 PY="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
 MAKE="$OMCTEST_TESTS/helpers/make_gguf.py"
-READER="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/gguf_info.py"
+# The bundle's GGUF header reader (Tools/gguf-info, deployed by update-cadabra.sh). Every check
+# below asks it, so a missing one is said once here, not as a hundred wrong answers.
+READER="$OMC_APP_BUNDLE_PATH/Contents/Support/gguf-info"
+[ -x "$READER" ] || check "the bundled gguf-info is present (run update-cadabra.sh)" "present" "absent"
 LINKS_TOOL="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/helper_links.py"
 SANDBOX_TOOL="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/inference_sandbox.py"
 MODELS="$HOME/Library/Application Support/Cadabra/Models"
@@ -28,8 +31,8 @@ STORE="$HOME/Library/Application Support/Cadabra/helper-links.json"
 TABLE="per_layer_token_embd.weight"
 
 make_gguf() { _out="$1"; shift; /bin/mkdir -p "${_out%/*}"; "$PY" -I -B "$MAKE" "$_out" 1024 "$@"; }
-fits() { "$PY" -I -B "$READER" fits "$@" 2>/dev/null | /usr/bin/sed 's#.*/##' | /usr/bin/tr '\n' ' '; }
-fact() { "$PY" -I -B "$READER" facts --links "$STORE" "$1" 2>/dev/null | /usr/bin/sed -n "s/^$2=//p"; }
+fits() { "$READER" fits "$@" 2>/dev/null | /usr/bin/sed 's#.*/##' | /usr/bin/tr '\n' ' '; }
+fact() { "$READER" facts --links "$STORE" "$1" 2>/dev/null | /usr/bin/sed -n "s/^$2=//p"; }
 links() { "$PY" -I -B "$LINKS_TOOL" --store "$STORE" "$@"; }
 
 # A qwen4exp model without its table: 2 heads over rows 0-99 and 100-149, so a table needs

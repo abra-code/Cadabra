@@ -130,7 +130,7 @@ Expected either a .gguf file, or a folder containing config.json and .safetensor
 # without its lookup table (gguf_load_problem). 1, saying nothing, otherwise.
 model_alert_gguf_problem() {
     # One header read for both questions, kept for the launch that follows (gguf_info_load).
-    # Without it each runs gguf_info.py again, on every Continue and every load.
+    # Without it each runs gguf-info again, on every Continue and every load.
     gguf_is_whole_model "$1" && gguf_info_load "$1"
     local _problem
     _problem="$(gguf_load_problem "$1")"

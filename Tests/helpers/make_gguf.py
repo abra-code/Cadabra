@@ -11,7 +11,7 @@ or i32s (an int32 array, values split on ",").
 The file is a valid GGUF header (general.alignment = 32, then the keys given, then the tensors
 as F32 of the dimensions given) followed by <data_bytes> of tensor data. The data is a hole: the file
 is truncated to its full length, so APFS stores a 5 GiB fixture in a few blocks. Nothing
-reads the data; gguf_info.py sizes each tensor from the gaps between offsets.
+reads the data; the reader (gguf-info) sizes each tensor from the gaps between offsets.
 """
 
 import struct

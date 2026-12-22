@@ -39,3 +39,6 @@ Cadabra.app/Contents/Frameworks
 Cadabra.app/Contents/MacOS
 Cadabra.app/Contents/Library
 Cadabra.app/Contents/Support
+
+## gguf-info (Tools/gguf-info) build folder
+Tools/gguf-info/.build/

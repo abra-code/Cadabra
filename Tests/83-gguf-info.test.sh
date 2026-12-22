@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests/83-gguf-info.test.sh - what Cadabra reads from a GGUF model's header (gguf_info.py).
+# Tests/83-gguf-info.test.sh - what Cadabra reads from a GGUF model's header (gguf-info).
 #
 # Three helpers ask it: model_supports_tools (the tools badge and checkbox), gguf_memory_bytes
 # (82-gguf-memory-size covers that one) and gguf_mtp_args, which turns on multi-token prediction
@@ -14,7 +14,10 @@
 
 PY="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
 MAKE="$OMCTEST_TESTS/helpers/make_gguf.py"
-READER="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/gguf_info.py"
+# The bundle's GGUF header reader (Tools/gguf-info, deployed by update-cadabra.sh). Every check
+# below asks it, so a missing one is said once here, not as a hundred wrong answers.
+READER="$OMC_APP_BUNDLE_PATH/Contents/Support/gguf-info"
+[ -x "$READER" ] || check "the bundled gguf-info is present (run update-cadabra.sh)" "present" "absent"
 DIR="$OMCTEST_WORK/gguf-info"
 /bin/mkdir -p "$DIR/split"
 MTP_ARGS="--spec-type draft-mtp --spec-draft-n-max 2"
@@ -51,7 +54,7 @@ make_gguf "$DIR/no-template.gguf" "$ARCH" "token_embd.weight:0"
 printf 'not a gguf file\n' > "$DIR/broken.gguf"
 : > "$DIR/empty.gguf"
 
-facts() { "$PY" -I -B "$READER" facts "$@" 2>/dev/null | /usr/bin/tr '\n' ' '; }
+facts() { "$READER" facts "$@" 2>/dev/null | /usr/bin/tr '\n' ' '; }
 mtp_args() { cad_call_lib aichat.library.sh gguf_mtp_args "$1"; }
 tools() { cad_model_call model_supports_tools "$1" gguf; echo $?; }
 
@@ -64,10 +67,10 @@ check "  and so does an empty one" \
     "tools=false lazy_bytes=0 mtp=0 arch= context_length= role=model needs_table=0 mtp_missing=0 helper_bytes=0 table_file= mtp_file= drafter_file= " "$(facts "$DIR/empty.gguf")"
 check "  and a missing one" \
     "tools=false lazy_bytes=0 mtp=0 arch= context_length= role=model needs_table=0 mtp_missing=0 helper_bytes=0 table_file= mtp_file= drafter_file= " "$(facts "$DIR/absent.gguf")"
-"$PY" -I -B "$READER" facts "$DIR/broken.gguf" > /dev/null 2>&1
+"$READER" facts "$DIR/broken.gguf" > /dev/null 2>&1
 check "  with status 0, so a caller reads the answers" "0" "$?"
 check "dump lists the keys" "1" \
-    "$("$PY" -I -B "$READER" dump "$DIR/mtp.gguf" | /usr/bin/grep -c '^qwen4exp.nextn_predict_layers = 1$')"
+    "$("$READER" dump "$DIR/mtp.gguf" | /usr/bin/grep -c '^qwen4exp.nextn_predict_layers = 1$')"
 
 section "MTP only with both the layer count and the tensors"
 check "both: the launch options"           "$MTP_ARGS" "$(mtp_args "$DIR/mtp.gguf")"

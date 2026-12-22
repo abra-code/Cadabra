@@ -10,12 +10,12 @@ Usage:
 
 Some models are published without part of what they load: the per-layer lookup table (role
 "table") or an MTP head ("mtp"). That part comes as a GGUF file of its own, which llama-server
-adds with --shard. A link says which file a model uses for each role; gguf_info.py reads the
+adds with --shard. A link says which file a model uses for each role; gguf-info reads the
 linked files as more parts of the model, and the launch passes them to llama-server.
 
 A DFlash drafter (role "drafter") is a small model of its own, made for one particular model,
 that drafts several tokens ahead for it to check, so it generates faster. It is linked the same
-way, but llama-server loads it with --spec-draft-model, and gguf_info.py counts only its size.
+way, but llama-server loads it with --spec-draft-model, and gguf-info counts only its size.
 
 The store is a JSON file:
   {"version": 1,

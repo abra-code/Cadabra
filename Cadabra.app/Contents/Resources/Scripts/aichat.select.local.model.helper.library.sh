@@ -7,7 +7,7 @@
 # Under Model Info, a row per role offers the files on this Mac that fit the model
 # (gguf_helper_candidates: the shapes llama.cpp requires) and None, and Choose... for a file
 # elsewhere. Choosing one links it at once (helper_links.py stores it); the launch then passes it
-# to llama-server with --shard, and gguf_info.py reads it as one more part of the model, so the
+# to llama-server with --shard, and gguf-info reads it as one more part of the model, so the
 # warning icon goes and Continue comes back.
 #
 # A DFlash drafter is offered the same way, but only when one on this Mac fits the model or one

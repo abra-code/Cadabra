@@ -157,11 +157,14 @@ bundle and verifies that they actually launch (`--help` lists every option):
 | `pdfutil` | `Contents/Support/` | built from source with `./build.sh` |
 | `replay` | `Contents/Support/` | built from source with `xcodebuild` |
 | `time-mcp` | `Contents/Support/` | built from source with `make` |
+| `gguf-info` (reads GGUF model headers) | `Contents/Support/` | built from `Tools/gguf-info` in this repository with `swift build` |
 | Python MCP server (search) | `Contents/Library/Packages/` | `pip install` with the bundle's own `python3` |
 
 mlx-agent, pdfutil, replay and time-mcp are built from sibling checkouts (`--agent-repo=`,
 `--pdfutil-repo=`, `--replay-repo=`, `--time-repo=`), each as it is. A tool with no checkout is
 built from the source of its newest version tag, which the script downloads from GitHub.
+gguf-info, the program that reads what a GGUF model is and needs from its header, is Cadabra's
+own and is built from `Tools/gguf-info` (`--skip-gguf-info` leaves it as it is).
 
 Cadabra carries no agent-vm and does not install one. Boxes need macOS 27 or later and run the
 agent-vm that the AgentVM app (https://github.com/abra-code/AgentVMApp) installs for the user
@@ -193,7 +196,7 @@ Only the sources under `Contents/Resources` plus `Info.plist`/`PkgInfo` are trac
 Cadabra.app/Contents/Frameworks     Command.framework
 Cadabra.app/Contents/MacOS          Cadabra
 Cadabra.app/Contents/Library        embedded Python + MCP packages
-Cadabra.app/Contents/Support        llama-server + dylibs, mlx-agent, pdfutil, replay, time-mcp
+Cadabra.app/Contents/Support        llama-server + dylibs, mlx-agent, pdfutil, replay, time-mcp, gguf-info
 Cadabra.app/Contents/_CodeSignature
 Cadabra.app/Contents/CodeResources  stapled notarization ticket
 ```

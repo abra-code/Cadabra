@@ -8,6 +8,8 @@
 #   4. replay     - built from source with xcodebuild (the local files/shell MCP server)
 #   5. time-mcp   - built from source with make (the date and time MCP server)
 #   6. packages   - the Python MCP server, pip-installed into Contents/Library/Packages
+#   7. gguf-info  - built from Tools/gguf-info in this repository with swift build (Cadabra's
+#                   GGUF header reader)
 # Each of the four built tools comes from a sibling checkout when there is one (built as it
 # is), and otherwise from the source of its newest version tag on GitHub.
 # then codesigns the bundle and verifies the engines actually launch.
@@ -68,6 +70,7 @@ DO_PDFUTIL="yes"
 DO_REPLAY="yes"
 DO_TIME="yes"
 DO_PACKAGES="yes"
+DO_GGUF_INFO="yes"
 # mlx-agent's SPM dependencies: "check" builds against the committed Package.resolved and says
 # loudly when newer versions are out; "update" re-resolves to the newest allowed versions and
 # builds with them, leaving the change to review and commit; "pinned" builds against the
@@ -124,6 +127,7 @@ SOURCES_WORK_DIR=""
 FETCHED_DIR=""
 LLAMA_STATUS="skipped"; AGENT_STATUS="skipped"; PDFUTIL_STATUS="skipped"
 REPLAY_STATUS="skipped"; TIME_STATUS="skipped"; PACKAGES_STATUS="skipped"
+GGUF_INFO_STATUS="skipped"
 
 SCRIPT_DIR="$(cd "$(/usr/bin/dirname "$0")" >/dev/null 2>&1 && pwd)"
 
@@ -233,6 +237,8 @@ MLX_DIR="$APP_BUNDLE/Contents/Support/MLX"
 PDFUTIL_BIN="$APP_BUNDLE/Contents/Support/pdfutil"
 REPLAY_BIN="$APP_BUNDLE/Contents/Support/replay"
 TIME_BIN="$APP_BUNDLE/Contents/Support/time-mcp"
+GGUF_INFO_BIN="$APP_BUNDLE/Contents/Support/gguf-info"
+GGUF_INFO_SOURCE="$SCRIPT_DIR/Tools/gguf-info"
 # Where Cadabra builds before this one kept agent-vm. Cadabra runs the installed
 # ~/.local/bin/agent-vm now; prepare removes this folder when an earlier build left it.
 AGENTVM_DIR="$APP_BUNDLE/Contents/Support/AgentVM"
@@ -301,6 +307,7 @@ Options:
   --skip-replay       leave replay untouched
   --skip-time         leave time-mcp untouched
   --skip-packages     leave the Python MCP packages untouched
+  --skip-gguf-info    leave gguf-info (the GGUF header reader, Tools/gguf-info) untouched
   --clean-packages    reinstall Contents/Library/Packages from scratch, dropping orphaned
                       packages and old versions' metadata (the default; OMC's own modules
                       are kept)
@@ -355,6 +362,7 @@ while [ $# -gt 0 ]; do
         --skip-replay) DO_REPLAY="no" ;;
         --skip-time) DO_TIME="no" ;;
         --skip-packages) DO_PACKAGES="no" ;;
+        --skip-gguf-info) DO_GGUF_INFO="no" ;;
         --clean-packages) CLEAN_PACKAGES="yes" ;;
         --no-clean-packages) CLEAN_PACKAGES="no" ;;
         --update-agent-packages) AGENT_PACKAGES="update" ;;
@@ -662,6 +670,7 @@ prepare() {
     echo "  replay     : $(plan_line "$DO_REPLAY" "$REPLAY_REPO" "$REPLAY_TAG")"
     echo "  time-mcp   : $(plan_line "$DO_TIME" "$TIME_REPO" "$TIME_TAG")"
     echo "  packages   : $([ "$DO_PACKAGES" = yes ] && echo "${MCP_PACKAGES[*]}$([ "$CLEAN_PACKAGES" = yes ] && echo " (clean install)")" || echo "<skipped>")"
+    echo "  gguf-info  : $(plan_line "$DO_GGUF_INFO" "$GGUF_INFO_SOURCE" "")"
     echo "  Codesign   : $([ "$DO_CODESIGN" = yes ] && echo "$SIGNING_IDENTITY" || echo "<skipped>")"
     echo
 }
@@ -1121,7 +1130,54 @@ update_time() {
     echo
 }
 
-# ── 3d. Python MCP packages ───────────────────────────────────────────────────
+# -- 3d. gguf-info -------------------------------------------------------------
+# Cadabra's GGUF header reader: what a model is and needs, read from its header for every model
+# the app lists (Tools/gguf-info/Sources/gguf-info/main.swift). Its source is in this repository,
+# so there is no checkout to find and no tag to download.
+update_gguf_info() {
+    echo "==== gguf-info ===="
+    echo
+
+    # The build folder of SwiftPM's own, inside the package (git-ignored). --show-bin-path names
+    # the product's folder without building.
+    local build_dir="$GGUF_INFO_SOURCE/.build"
+    if [ "$DO_BUILD" = "yes" ]; then
+        echo "  Building (swift build, release, $ARCH)..."
+        local gguf_log="$build_dir/update-cadabra.log"
+        /bin/mkdir -p "$build_dir" || fail "Could not create $build_dir"
+        /usr/bin/xcrun swift build -c release --arch "$ARCH" --package-path "$GGUF_INFO_SOURCE" \
+            --scratch-path "$build_dir" > "$gguf_log" 2>&1
+        local build_status=$?
+        if [ "$build_status" -ne 0 ]; then
+            /usr/bin/tail -30 "$gguf_log"
+            fail "gguf-info build failed (the whole output is in $gguf_log)."
+        fi
+    else
+        echo "  --skip-build: reusing existing build product"
+    fi
+
+    local bin_dir
+    bin_dir="$(/usr/bin/xcrun swift build -c release --arch "$ARCH" --package-path "$GGUF_INFO_SOURCE" \
+        --scratch-path "$build_dir" --show-bin-path 2>/dev/null)"
+    local path_status=$?
+    [ "$path_status" -eq 0 ] && [ -n "$bin_dir" ] || fail "swift build could not name the gguf-info build folder."
+    local built="$bin_dir/gguf-info"
+    [ -x "$built" ] || fail "No built gguf-info at $built (build first, or drop --skip-build)."
+
+    /bin/mkdir -p "$(/usr/bin/dirname "$GGUF_INFO_BIN")" || fail "Could not create Support dir for gguf-info"
+    # Removed first, not copied over: cp writes into the existing file, and a running reader
+    # mapped from it would be killed (a signed executable changed in place).
+    /bin/rm -f "$GGUF_INFO_BIN" || fail "Could not remove the old $GGUF_INFO_BIN"
+    /bin/cp "$built" "$GGUF_INFO_BIN" || fail "Could not copy gguf-info into the bundle"
+    /usr/bin/cmp -s "$built" "$GGUF_INFO_BIN" \
+        || fail "Deployed gguf-info differs from the build product - copy did not take."
+
+    GGUF_INFO_STATUS="deployed"
+    echo "  ${GREEN}Deployed${RESET} gguf-info"
+    echo
+}
+
+# ── 3e. Python MCP packages ───────────────────────────────────────────────────
 update_packages() {
     echo "==== Python MCP packages ===="
     echo
@@ -1467,6 +1523,22 @@ verify() {
         echo "  ${GREEN}OK${RESET} time-mcp launches, serves annotated tools and tells the time (post-signing)"
     fi
 
+    if [ "$DO_GGUF_INFO" = "yes" ]; then
+        # Not a model file: every fact then takes its safe value, the first of which is
+        # tools=false, and the status is still 0. That proves the program loads and runs as
+        # signed without needing a model on this Mac.
+        local gguf_out
+        gguf_out=$("$GGUF_INFO_BIN" facts /dev/null 2>/dev/null)
+        local gguf_status=$?
+        [ "$gguf_status" -eq 0 ] \
+            || fail "gguf-info did not run (status $gguf_status) - load failure or broken signature?"
+        case "$gguf_out" in
+            "tools=false"*) ;;
+            *) fail "gguf-info printed no facts for a file that is not a model (got: \"${gguf_out:-<no output>}\")." ;;
+        esac
+        echo "  ${GREEN}OK${RESET} gguf-info runs (post-signing)"
+    fi
+
     if [ "$DO_PACKAGES" = "yes" ]; then
         # Import each module the way the app will: the bundle's own interpreter with
         # PYTHONPATH pointing at Packages, matching how generate_mcp_configs.py spawns
@@ -1534,6 +1606,7 @@ print_summary() {
     echo "  replay    : $REPLAY_STATUS"
     echo "  time-mcp  : $TIME_STATUS"
     echo "  packages  : $PACKAGES_STATUS"
+    echo "  gguf-info : $GGUF_INFO_STATUS"
     echo
     echo "  ${GREEN}$(/usr/bin/basename "$APP_BUNDLE") is ready.${RESET}"
     echo
@@ -1547,6 +1620,7 @@ main() {
     [ "$DO_PDFUTIL" = "yes" ] && update_pdfutil
     [ "$DO_REPLAY" = "yes" ] && update_replay
     [ "$DO_TIME" = "yes" ] && update_time
+    [ "$DO_GGUF_INFO" = "yes" ] && update_gguf_info
     # Before codesign, deliberately: the packages land inside the bundle, so installing
     # them afterwards would invalidate the seal that was just applied.
     [ "$DO_PACKAGES" = "yes" ] && update_packages

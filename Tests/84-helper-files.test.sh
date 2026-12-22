@@ -21,7 +21,10 @@ ui_declare_ids $(for v in HELPER_TABLE_ROW_ID HELPER_TABLE_PICKER_ID HELPER_MTP_
 
 PY="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
 MAKE="$OMCTEST_TESTS/helpers/make_gguf.py"
-READER="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/gguf_info.py"
+# The bundle's GGUF header reader (Tools/gguf-info, deployed by update-cadabra.sh). Every check
+# below asks it, so a missing one is said once here, not as a hundred wrong answers.
+READER="$OMC_APP_BUNDLE_PATH/Contents/Support/gguf-info"
+[ -x "$READER" ] || check "the bundled gguf-info is present (run update-cadabra.sh)" "present" "absent"
 MODELS="$HOME/Library/Application Support/Cadabra/Models"
 TABLE="per_layer_token_embd.weight"
 QWEN="@general.architecture=str:qwen4exp"
@@ -29,9 +32,9 @@ PLE="@qwen4exp.ple.layers=i32s:1"
 WIDTH="@qwen4exp.embedding_length_per_layer_input=u32:128"
 
 make_gguf() { _out="$1"; shift; /bin/mkdir -p "${_out%/*}"; "$PY" -I -B "$MAKE" "$_out" 1024 "$@"; }
-facts() { "$PY" -I -B "$READER" facts "$@" 2>/dev/null | /usr/bin/sed -n -e 's/^role=//p' -e 's/^needs_table=//p' | /usr/bin/tr '\n' ' '; }
-role_of() { "$PY" -I -B "$READER" facts "$@" 2>/dev/null | /usr/bin/sed -n 's/^role=//p'; }
-needs_of() { "$PY" -I -B "$READER" facts "$@" 2>/dev/null | /usr/bin/sed -n 's/^needs_table=//p'; }
+facts() { "$READER" facts "$@" 2>/dev/null | /usr/bin/sed -n -e 's/^role=//p' -e 's/^needs_table=//p' | /usr/bin/tr '\n' ' '; }
+role_of() { "$READER" facts "$@" 2>/dev/null | /usr/bin/sed -n 's/^role=//p'; }
+needs_of() { "$READER" facts "$@" 2>/dev/null | /usr/bin/sed -n 's/^needs_table=//p'; }
 
 FULL="$MODELS/full/Full-Q4.gguf"
 FABLE="$MODELS/fable/Fable-Q4.gguf"

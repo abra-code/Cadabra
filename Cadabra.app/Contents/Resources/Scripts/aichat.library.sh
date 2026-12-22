@@ -500,10 +500,14 @@ EOF
     printf '%s\n' "$_total"
 }
 
-# gguf_info_facts <path> -> what gguf_info.py reads from the model's header, all parts of a split
-# one: key=value lines (tools, lazy_bytes, mtp, arch, context_length; gguf_info.py says what each
-# means and why). Nothing when the reader cannot run, which every helper below takes as the safe
-# answer.
+# The GGUF header reader, a native tool built from Tools/gguf-info (its main.swift says what each
+# fact means and why). Native because Cadabra reads every listed model's header: the Python
+# reader it replaced took about 200 ms a model, this one about 7.
+GGUF_INFO_TOOL="$OMC_APP_BUNDLE_PATH/Contents/Support/gguf-info"
+
+# gguf_info_facts <path> -> what gguf-info reads from the model's header, all parts of a split
+# one: key=value lines (tools, lazy_bytes, mtp, arch, context_length and the rest). Nothing when
+# the reader cannot run, which every helper below takes as the safe answer.
 #
 # One read serves every helper: gguf_info_load keeps the facts of one model in GGUF_INFO_PATH and
 # GGUF_INFO_FACTS, and helpers asked about that path use them. Call it in the handler's own shell,
@@ -516,11 +520,7 @@ gguf_info_facts() {
         printf '%s\n' "$GGUF_INFO_FACTS"
         return 0
     fi
-    local _py="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
-    local _reader="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/gguf_info.py"
-    if [ ! -x "$_py" ] || [ ! -f "$_reader" ]; then
-        return 0
-    fi
+    [ -x "$GGUF_INFO_TOOL" ] || return 0
     # Every part is read: the lookup table and the MTP tensors can be in any of them. Paths go
     # one per line into the positional parameters, which keeps their spaces.
     local _parts="$(gguf_part_paths "$1")"
@@ -532,20 +532,15 @@ gguf_info_facts() {
 $_parts
 EOF
     [ $# -gt 0 ] || return 0
-    # -B: no bytecode written into the signed bundle. -I: nothing from the environment.
     # --links: the helper files linked to the model are read as more of its parts.
-    "$_py" -I -B "$_reader" facts --links "$GGUF_HELPER_LINKS" "$@" 2>/dev/null
+    "$GGUF_INFO_TOOL" facts --links "$GGUF_HELPER_LINKS" "$@" 2>/dev/null
 }
 
-# gguf_file_facts <file> -> gguf_info.py's facts of this one file, whatever model it belongs to:
+# gguf_file_facts <file> -> gguf-info's facts of this one file, whatever model it belongs to:
 # for a part whose model is not all on disk, where gguf_info_facts would read nothing.
 gguf_file_facts() {
-    local _py="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
-    local _reader="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/gguf_info.py"
-    if [ ! -x "$_py" ] || [ ! -f "$_reader" ]; then
-        return 0
-    fi
-    "$_py" -I -B "$_reader" facts "$1" 2>/dev/null
+    [ -x "$GGUF_INFO_TOOL" ] || return 0
+    "$GGUF_INFO_TOOL" facts "$1" 2>/dev/null
 }
 
 # gguf_info_load <path> -> nothing; keeps the facts of <path> for the helpers (see above).
@@ -561,7 +556,7 @@ gguf_info_fact() {
 
 # gguf_memory_bytes <path> -> the bytes of the model that llama.cpp loads, for every decision
 # about memory: its files (gguf_model_bytes) less the lookup table some architectures carry
-# that llama.cpp reads on demand from disk instead (lazy_bytes in gguf_info.py says which, and
+# that llama.cpp reads on demand from disk instead (lazy_bytes in gguf-info says which, and
 # why). For Qwen4-35B-A3B UD-IQ2_XS that is 12.0 of 22.8 GiB, which decides whether it fits a
 # 32 GB Mac. The file size is still what the picker shows and what a download or delete counts.
 gguf_memory_bytes() {
@@ -580,7 +575,7 @@ gguf_memory_bytes() {
 
 # gguf_mtp_args <path> -> the llama-server options that turn on speculative decoding with the
 # model's own multi-token prediction (MTP) head, or nothing when it has none (mtp in
-# gguf_info.py says how that is told, and why asking for MTP on a model without it is fatal).
+# gguf-info says how that is told, and why asking for MTP on a model without it is fatal).
 # Draft depth 2, not llama.cpp's default 3: Unsloth's Qwen4-35B-A3B figures put acceptance at
 # about 68% for 2 drafted tokens and about 50% for 3, where rejected drafts cost more than they
 # save.
@@ -593,7 +588,7 @@ gguf_mtp_args() {
 
 # ── Helper files ──────────────────────────────────────────────────────────────
 # Some models are published without part of what they load, and that part comes as a GGUF file
-# of its own: the per-layer lookup table, or an MTP head (role and needs_table in gguf_info.py).
+# of its own: the per-layer lookup table, or an MTP head (role and needs_table in gguf-info).
 # A third kind, the DFlash drafter, is a small model of its own made to speed up one particular
 # model: it drafts several tokens ahead and the model checks them in one pass. Such a helper is
 # never a chat model. The picker lists it after every model, with a puzzle
@@ -648,7 +643,7 @@ gguf_helper_files() {
 }
 
 # gguf_drafter_file <model> -> the DFlash drafter linked to <model> (drafter_file in
-# gguf_info.py: linked, at its path, the size it was linked at), or nothing. Nothing for the
+# gguf-info: linked, at its path, the size it was linked at), or nothing. Nothing for the
 # relaunch without speculative decoding (LAUNCH_SKIP_MTP).
 gguf_drafter_file() {
     [ "$LAUNCH_SKIP_MTP" = "true" ] && return 0
@@ -670,14 +665,10 @@ gguf_drafter_args() {
 }
 
 # gguf_helper_candidates <model> <role> -> the GGUF files under the model folders that can serve
-# <model> as its <role> (gguf_info.py fits: the shapes llama.cpp requires), one path per line.
+# <model> as its <role> (gguf-info fits: the shapes llama.cpp requires), one path per line.
 # The model's own parts are not candidates. Reads every other file's header once.
 gguf_helper_candidates() {
-    local _py="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
-    local _reader="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/gguf_info.py"
-    if [ ! -x "$_py" ] || [ ! -f "$_reader" ]; then
-        return 0
-    fi
+    [ -x "$GGUF_INFO_TOOL" ] || return 0
     local _model="$1"
     local _role="$2"
     local _parts="$(gguf_part_paths "$_model")"
@@ -707,17 +698,13 @@ $_file
     done <<EOF
 $_files
 EOF
-    "$_py" -I -B "$_reader" fits "$_role" "$@" 2>/dev/null
+    "$GGUF_INFO_TOOL" fits "$_role" "$@" 2>/dev/null
 }
 
 # gguf_helper_fits <model> <role> <file> -> <file> when it can serve <model> as its <role>,
 # nothing otherwise.
 gguf_helper_fits() {
-    local _py="$OMC_APP_BUNDLE_PATH/Contents/Library/Python/bin/python3"
-    local _reader="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/gguf_info.py"
-    if [ ! -x "$_py" ] || [ ! -f "$_reader" ]; then
-        return 0
-    fi
+    [ -x "$GGUF_INFO_TOOL" ] || return 0
     local _parts="$(gguf_part_paths "$1")"
     local _role="$2"
     local _file="$3"
@@ -728,7 +715,7 @@ gguf_helper_fits() {
     done <<EOF
 $_parts
 EOF
-    "$_py" -I -B "$_reader" fits "$_role" "$@" -- "$_file" 2>/dev/null
+    "$GGUF_INFO_TOOL" fits "$_role" "$@" -- "$_file" 2>/dev/null
 }
 
 # gguf_role_label <role> -> how the list and Model Info name a helper's role.
