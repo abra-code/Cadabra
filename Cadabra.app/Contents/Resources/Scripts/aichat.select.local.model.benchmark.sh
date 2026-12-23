@@ -70,8 +70,9 @@ helper="$OMC_APP_BUNDLE_PATH/Contents/Resources/Scripts/aichat.bench.py"
 "$dialog_tool" "$window_uuid" $BENCH_BTN_ID omc_disable
 
 # A model with speculative decoding is measured twice: with it, the speed a chat gets, then
-# without, so the pane can compare the two. Speculative decoding is a DFlash drafter linked to the
-# model (gguf_drafter_file) or else its MTP head (gguf_mtp_args), the one a chat launch would use.
+# without, so the pane can compare the two. Speculative decoding is the model's own MTP head
+# (gguf_mtp_args) or else a DFlash drafter linked to it (gguf_drafter_file, empty for a model with
+# a head), the one a chat launch would use.
 # The flags only change at launch, so each pass starts its own server. Each record says which
 # (--drafter or --mtp, on or off), and the pane shows the latest with and the latest without.
 # Read before the lock, as a chat launch does: they are file reads, not scans.
@@ -80,12 +81,12 @@ spec_name=""
 if [ "$engine" = "gguf" ]; then
     drafter_file="$(gguf_drafter_file "$selected_path")"
     mtp_args="$(gguf_mtp_args "$selected_path")"
-    if [ -n "$drafter_file" ]; then
-        spec_kind="drafter"
-        spec_name="its DFlash drafter"
-    elif [ -n "$mtp_args" ]; then
+    if [ -n "$mtp_args" ]; then
         spec_kind="mtp"
         spec_name="MTP"
+    elif [ -n "$drafter_file" ]; then
+        spec_kind="drafter"
+        spec_name="its DFlash drafter"
     fi
 fi
 
@@ -125,9 +126,9 @@ bench_pass() {
         fi
         if [ "$pass_mode" = "on" ] && [ "$spec_kind" = "drafter" ]; then
             # Left out under the CPU fallback, as a chat launch leaves it: it only pays on the GPU.
-            # The chat then uses the model's own MTP head, if it has one, and so does this pass.
+            # A model with a drafter has no MTP head (gguf_drafter_file), so that pass runs plain.
             case "$mem_args" in
-                *"--fit off"*) pass_mtp_args="$mtp_args" ;;
+                *"--fit off"*) ;;
                 *) drafter_lines=$(gguf_drafter_args "$drafter_file") ;;
             esac
         fi
@@ -155,7 +156,6 @@ EOF
                 spec_flag="--drafter=on"
                 if [ -z "$drafter_lines" ]; then
                     spec_flag="--drafter=off"
-                    [ -n "$pass_mtp_args" ] && spec_flag="--mtp=on"
                 fi ;;
             drafter:off) spec_flag="--drafter=off" ;;
         esac

@@ -370,6 +370,47 @@ check "  the second does not"               "0" \
 check "the pane names the drafter in what failed" "1" \
     "$(cad_has "$(ui_value "$LM_BENCH_TEXT_ID")" "With its DFlash drafter the benchmark failed")"
 
+section "a model with its own MTP head keeps it: a drafter is neither offered nor loaded"
+# The Glim model above with an MTP head in its last block. llama-server runs one kind of
+# speculative decoding at a time, and the head wins (gguf_drafter_file).
+GLIM_MTP="$MODELS/glimmtp/GlimMTP-Q4.gguf"
+make_gguf "$GLIM_MTP" "@general.architecture=str:glim" "@glim.embedding_length=u32:16" \
+    "@glim.block_count=u32:8" "@glim.nextn_predict_layers=u32:1" "$TOK" "$BOS" "$EOS" "$ADD_BOS" \
+    "$VOCAB" "token_embd.weight:0" "blk.7.nextn.eh_proj.weight:512"
+check "the model has its own MTP head"      "1" "$(fact "$GLIM_MTP" mtp)"
+check "  and a drafter fits it"             "dflash-Glim.gguf " "$(fits drafter "$GLIM_MTP" -- "$DRAFT_OK")"
+pick "$GLIM_MTP"
+check "Model Info offers no drafter"        "0" "$(shown 68)"
+check "  and says chats use MTP"            "1" \
+    "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "Yes, chats use multi-token prediction")"
+memory_unlinked="$(cad_model_call gguf_memory_bytes "$GLIM_MTP")"
+fit_unlinked="$(fit_target "$GLIM_MTP")"
+links set "$GLIM_MTP" drafter "$DRAFT_OK"
+check "a linked drafter is not loaded"      "" "$(cad_model_call gguf_drafter_file "$GLIM_MTP")"
+check "  the launch keeps the MTP head"     "--spec-type draft-mtp --spec-draft-n-max 2" \
+    "$(cad_model_call gguf_mtp_args "$GLIM_MTP")"
+check "  no memory is left free for it"     "${fit_unlinked:-none}" "$(fit_target "$GLIM_MTP")"
+check "  nor counted in the model's size"   "${memory_unlinked:-none}" \
+    "$(cad_model_call gguf_memory_bytes "$GLIM_MTP")"
+pick "$GLIM_MTP"
+check "Model Info shows the link"           "1" "$(shown 68)"
+check "  as not used"                       "1" \
+    "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "**DFlash drafter:** dflash-Glim (")"
+check "  saying so"                         "1" "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" ", not used")"
+check "  and why"                           "1" \
+    "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "chats use that instead of the linked DFlash drafter")"
+check "  while chats still use MTP"         "1" \
+    "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "Yes, chats use multi-token prediction")"
+/bin/mv "$DRAFT_OK" "$DRAFT_OK.away"
+pick "$GLIM_MTP"
+check "a missing drafter is shown as not used" "1" \
+    "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "the linked file is missing, not used")"
+check "  and not asked for again"           "0" \
+    "$(cad_has "$(ui_value "$LM_INFO_TEXT_ID")" "Choose it again below")"
+/bin/mv "$DRAFT_OK.away" "$DRAFT_OK"
+links unset "$GLIM_MTP" drafter
+/bin/rm -f "$GLIM_MTP"
+
 section "deleting a linked drafter says the model loads without it"
 ui_reset
 alerts_reset

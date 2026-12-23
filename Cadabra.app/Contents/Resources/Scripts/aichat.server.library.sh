@@ -417,7 +417,9 @@ scan_engine_footprints() {
         mpath="${margs##*--model }"
         case "$mpath" in *.gguf*) mpath="${mpath%%.gguf*}.gguf" ;; *) continue ;; esac
         [ -f "$mpath" ] || continue
-        msize=$(gguf_memory_bytes "$mpath")   # all parts, less what is read on demand
+        # All parts, less what is read on demand. LAUNCH_SKIP_MTP is about the model being
+        # launched, not this running one: cleared, so a drafter it loaded still counts.
+        msize=$(LAUNCH_SKIP_MTP=""; gguf_memory_bytes "$mpath")
         [ -n "$msize" ] || continue
         charge=$(( msize / 1048576 * 115 / 100 + 768 ))
         others_mib=$(( others_mib + charge ))
@@ -1307,8 +1309,11 @@ EOF_HELPERS
     [ -n "$helper_files" ] && srvlog "LAUNCH helpers model=$LAUNCHED_MODEL_LABEL files=[$(printf '%s' "$helper_files" | /usr/bin/tr '\n' ' ')]"
     # A DFlash drafter linked to the model (gguf_drafter_file): a small model of its own that
     # llama-server loads with --spec-draft-model, so it is not a --shard. Empty for the relaunch
-    # without speculative decoding.
+    # without speculative decoding, and for a model with its own MTP head, which wins over a
+    # drafter (llama-server runs one kind of speculative decoding at a time).
     local drafter_file="$(gguf_drafter_file "$model_path")"
+    local linked_drafter="$(gguf_info_fact "$model_path" drafter_file)"
+    [ -n "$mtp_args" ] && [ -n "$linked_drafter" ] && srvlog "LAUNCH drafter left out for the model's own MTP head model=$LAUNCHED_MODEL_LABEL"
 
     # Lock across scan + spawn so a concurrent window's launch can't scan a world in
     # which our server doesn't exist yet (and vice versa).
@@ -1324,8 +1329,8 @@ EOF_HELPERS
                 drafter_file=""
             fi ;;
     esac
-    # llama-server runs one kind of speculative decoding at a time. A drafter is linked by the
-    # user on purpose, so it wins over an MTP head the model carries.
+    # llama-server runs one kind of speculative decoding at a time: a drafter here means the model
+    # has no MTP head (gguf_drafter_file), so spec_args is one or the other, never both.
     local drafter_args
     drafter_args=()
     local spec_args="$mtp_args"
@@ -1338,8 +1343,6 @@ EOF_HELPERS
 $(gguf_drafter_args "$drafter_file")
 EOF_DRAFTER
         sandbox_helpers+=("$drafter_file")
-        [ -n "$mtp_args" ] && srvlog "LAUNCH mtp left out for the drafter model=$LAUNCHED_MODEL_LABEL"
-        mtp_args=""
         spec_args="${drafter_args[*]}"
         spec_kind="drafter"
         srvlog "LAUNCH drafter model=$LAUNCHED_MODEL_LABEL args=[${drafter_args[*]}]"

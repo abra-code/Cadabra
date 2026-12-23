@@ -12,7 +12,8 @@
 #
 # A DFlash drafter is offered the same way, but only when one on this Mac fits the model or one
 # is linked: nothing in a model's own header says that a drafter exists for it, so there is
-# nothing to report missing. The launch passes a linked drafter with --spec-draft-model.
+# nothing to report missing. The launch passes a linked drafter with --spec-draft-model, except
+# for a model with its own MTP head, which uses that instead (gguf_drafter_file).
 #
 # A link is the user's choice, never made automatically: a full fine-tune may need its own
 # table rather than its base model's, and only its model card says so. A drafter costs memory,
@@ -92,6 +93,8 @@ helper_link_of() {
 # needs the part or has a link, with its Picker filled, and sets HELPER_INFO_ROW (the Model Info line) and HELPER_INFO_NOTE (prose for below,
 # or nothing). <needed> is 1 when the model lacks the part (needs_table, mtp_missing), or "offer"
 # for a part it can do without (the drafter): the row is then shown only when a file fits.
+# "unused" is the drafter of a model with its own MTP head, which a launch uses instead
+# (gguf_drafter_file): nothing is offered, and a linked drafter is shown as not used.
 HELPER_INFO_ROW=""
 HELPER_INFO_NOTE=""
 helper_paint_role() {
@@ -148,7 +151,10 @@ EOF
     case "$_state" in
         ok)
             HELPER_INFO_ROW="**${_label}:** $(helper_file_label "$_linked")"
-            if [ "$_role" = "drafter" ]; then
+            if [ "$_role" = "drafter" ] && [ "$_needed" = "unused" ]; then
+                HELPER_INFO_ROW="${HELPER_INFO_ROW}, not used"
+                HELPER_INFO_NOTE="This model has its own multi-token prediction (MTP) head, so chats use that instead of the linked DFlash drafter: only one can run at a time, and the head, trained with the model, guesses better and is faster. To free the drafter's space, set its row below to None and delete it."
+            elif [ "$_role" = "drafter" ]; then
                 HELPER_INFO_ROW="${HELPER_INFO_ROW}, chats use it to generate faster"
             fi
             return 0 ;;
@@ -165,6 +171,12 @@ EOF
                 *)       HELPER_INFO_ROW="**MTP:**      not in this file" ;;
             esac ;;
     esac
+    # A link that is missing or changed: for a model with its own MTP head, choosing the drafter
+    # again would not make chats use it.
+    if [ -n "$_link" ] && [ "$_needed" = "unused" ]; then
+        HELPER_INFO_ROW="${HELPER_INFO_ROW}, not used"
+        HELPER_INFO_NOTE="This model has its own multi-token prediction (MTP) head, which chats use instead of a DFlash drafter, so the drafter linked to it is not used. Set its row below to None to remove the link."
+    fi
     [ -n "$_link" ] && return 0
     if [ "$_role" = "drafter" ]; then
         HELPER_INFO_NOTE="A DFlash drafter on this Mac was made for this model. A drafter is a small companion model: it guesses the next several words in one quick step, and this model then checks all the guesses at once and keeps the ones it would have written itself. Answers stay the same, only faster, often about twice as fast. It takes extra memory, about the size of its file. To use it, choose it below; the model also loads without it."

@@ -564,6 +564,19 @@ gguf_memory_bytes() {
     # The helper files linked to the model load with it, and lazy_bytes counts a linked table.
     local _helpers="$(gguf_info_fact "$1" helper_bytes)"
     case "$_helpers" in ''|*[!0-9]*) _helpers=0 ;; esac
+    # helper_bytes counts a linked drafter too, which a launch leaves out when the model has its
+    # own MTP head or speculative decoding is off (gguf_drafter_file): then it takes no memory.
+    local _linked_drafter="$(gguf_info_fact "$1" drafter_file)"
+    if [ -n "$_linked_drafter" ]; then
+        local _loaded_drafter="$(gguf_drafter_file "$1")"
+        if [ -z "$_loaded_drafter" ]; then
+            local _drafter_bytes
+            _drafter_bytes="$(/usr/bin/stat -f%z -L "$_linked_drafter" 2>/dev/null)"
+            case "$_drafter_bytes" in ''|*[!0-9]*) _drafter_bytes=0 ;; esac
+            _helpers=$((_helpers - _drafter_bytes))
+            [ "$_helpers" -lt 0 ] && _helpers=0
+        fi
+    fi
     _total=$((_total + _helpers))
     local _lazy="$(gguf_info_fact "$1" lazy_bytes)"
     case "$_lazy" in ''|*[!0-9]*) _lazy=0 ;; esac
@@ -642,11 +655,18 @@ gguf_helper_files() {
     helper_links get "$1" 2>/dev/null | /usr/bin/awk -F'\t' '$1 != "drafter"' | /usr/bin/cut -f2-
 }
 
-# gguf_drafter_file <model> -> the DFlash drafter linked to <model> (drafter_file in
-# gguf-info: linked, at its path, the size it was linked at), or nothing. Nothing for the
-# relaunch without speculative decoding (LAUNCH_SKIP_MTP).
+# gguf_drafter_file <model> -> the DFlash drafter a launch of <model> loads: the one linked to it
+# (drafter_file in gguf-info: linked, at its path, the size it was linked at), or nothing.
+# Nothing for the relaunch without speculative decoding (LAUNCH_SKIP_MTP), and nothing for a
+# model with its own MTP head (gguf_mtp_args): llama-server runs one kind of speculative
+# decoding at a time, and the head, trained with the model, guesses far better. On Qwen4-35B-A3B
+# (M1 Pro, llama.cpp b13368) MTP made chats 1.05-1.47x faster where Unsloth's DFlash drafter
+# for it made them 0.61-1.05x: a mixture-of-experts model pays for each drafted token it checks.
+# The drafter stays linked; Model Info says it is not used.
 gguf_drafter_file() {
     [ "$LAUNCH_SKIP_MTP" = "true" ] && return 0
+    local _mtp="$(gguf_mtp_args "$1")"
+    [ -n "$_mtp" ] && return 0
     gguf_info_fact "$1" drafter_file
 }
 
@@ -773,7 +793,7 @@ gguf_load_problem() {
             printf '"%s" is not a model. It holds a multi-token prediction (MTP) head that a model can load beside its own file to generate faster, so it cannot be chatted with on its own.\n' "$_name"
             return 0 ;;
         drafter)
-            printf '"%s" is a DFlash drafter, not a chat model. A drafter is a small companion model made for one particular model: it guesses several words ahead, and that model checks the guesses in one step, so it answers faster. It cannot be chatted with on its own.\n\nTo use it, select the model it was made for and link the drafter under Model Info in Local Models.\n' "$_name"
+            printf '"%s" is a DFlash drafter, not a chat model. A drafter is a small companion model made for one particular model: it guesses several words ahead, and that model checks the guesses in one step, so it answers faster. It cannot be chatted with on its own.\n\nTo use it, select the model it was made for and link the drafter under Model Info in Local Models. A model with its own multi-token prediction (MTP) head uses that instead.\n' "$_name"
             return 0 ;;
     esac
     if gguf_needs_table "$1"; then

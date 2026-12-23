@@ -159,6 +159,12 @@ link_downloaded_drafter() {
         echo "Its DFlash drafter was downloaded, but the link could not be saved: link it under Model Info in Local Models."
         return 1
     fi
+    # A model with its own MTP head uses that instead (gguf_drafter_file).
+    local _mtp="$(gguf_mtp_args "$1")"
+    if [ -n "$_mtp" ]; then
+        echo "Its DFlash drafter is linked, but chats do not use it: this model has its own MTP head, which is faster."
+        return 0
+    fi
     echo "Its DFlash drafter is linked to it."
     return 0
 }

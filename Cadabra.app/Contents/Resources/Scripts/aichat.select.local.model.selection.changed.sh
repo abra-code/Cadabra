@@ -226,7 +226,7 @@ ${warn}Best for short, bounded work - quick questions, summaries, rewriting. For
         fi
         case "$helper_role" in
             table) helper_about="It holds the per-layer embedding table that some models are published without, and load beside their own file. Only such a model uses it; it cannot be chatted with on its own." ;;
-            drafter) helper_about="It is a DFlash drafter: a small companion model made for one particular model, to make it generate faster. The drafter guesses the next several words in one quick step, and the model then checks all the guesses at once, keeping the ones it would have written itself, so its answers stay the same. It cannot be chatted with on its own. To use it, select the model it was made for: Model Info offers the drafter there." ;;
+            drafter) helper_about="It is a DFlash drafter: a small companion model made for one particular model, to make it generate faster. The drafter guesses the next several words in one quick step, and the model then checks all the guesses at once, keeping the ones it would have written itself, so its answers stay the same. It cannot be chatted with on its own. To use it, select the model it was made for: Model Info offers the drafter there, unless that model has its own multi-token prediction (MTP) head, which chats use instead." ;;
             *)     helper_about="It holds a multi-token prediction (MTP) head, which a model published without one can load beside its own file to generate faster. It cannot be chatted with on its own." ;;
         esac
         # A drafter is a model of its own, so it is not "not a model" but not a chat model.
@@ -335,8 +335,11 @@ EOF_PARTS
         if [ -n "$HELPER_INFO_NOTE" ]; then
             table_note="${table_note:+${table_note} }${HELPER_INFO_NOTE}"
         fi
-        # A DFlash drafter: offered only when one on this Mac fits, as no header names one.
-        helper_paint_role "$window_uuid" "$selected_path" drafter offer
+        # A DFlash drafter: offered only when one on this Mac fits, as no header names one, and
+        # never to a model with its own MTP head, which chats use instead (gguf_drafter_file).
+        drafter_need="offer"
+        [ -n "$mtp_args" ] && drafter_need="unused"
+        helper_paint_role "$window_uuid" "$selected_path" drafter "$drafter_need"
         [ -n "$HELPER_INFO_ROW" ] && helper_drafter_row="${HELPER_INFO_ROW}${br}
 "
         if [ -n "$HELPER_INFO_NOTE" ]; then
@@ -344,11 +347,8 @@ EOF_PARTS
         fi
     fi
     mtp_row=""
-    if [ -n "$mtp_args" ] && [ -n "$drafter_file" ]; then
-        # llama-server runs one kind of speculative decoding at a time; the launch picks the drafter.
-        mtp_row="**MTP:**      Not used, as chats use the DFlash drafter instead${br}
-"
-    elif [ -n "$mtp_args" ]; then
+    # A model with its own MTP head uses it even with a drafter linked (gguf_drafter_file).
+    if [ -n "$mtp_args" ]; then
         mtp_row="**MTP:**      Yes, chats use multi-token prediction to generate faster${br}
 "
     fi
