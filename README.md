@@ -5,6 +5,15 @@ Cadabra.app - macOS applet to run large language models locally, to chat with co
 that speak ACP (Agent Client Protocol), and to keep either one's work in an AgentVM box, a
 virtual machine on your Mac
 
+**[See how Cadabra works - an interactive presentation](https://abracode.com/Projects/Cadabra/)**
+
+<a href="https://abracode.com/Projects/Cadabra/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://abracode.com/Projects/Cadabra/images/poster-dark.png">
+    <img src="https://abracode.com/Projects/Cadabra/images/poster-light.png" alt="Cadabra at a glance">
+  </picture>
+</a>
+
 **What Cadabra does**
 
 - **Local models.** Runs MLX and GGUF models on your Mac, with a native chat and tools the model
