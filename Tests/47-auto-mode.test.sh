@@ -111,10 +111,20 @@ cad_call mcp_prefs_set_bool allow-network false
 generate
 check "without Auto Mode, every tool that is not read-only asks" "local pdf time|1|-" \
     "$(names "$CFG")|$(list_of "$CFG" local gatedTools | /usr/bin/grep -c execute_command)|$(list_of "$CFG" local gatedOnlyAfterOutsideContent)"
+# gated_split <config>  ->  for every server: defaultGated, and whether gatedTools and
+# ungatedTools share no name; "true true" per server, joined by "|".
+gated_split() {
+    /usr/bin/jq -r '[.servers[] | "\(.defaultGated) \(((.gatedTools // []) - ((.gatedTools // []) - (.ungatedTools // []))) | length == 0)"] | join("|")' "$1" 2>/dev/null
+}
+check "  every server asks by default, for a tool the probe never saw" "true true|true true|true true" "$(gated_split "$CFG")"
+check "  the read-only tools are named as running without asking" "1|0|0" \
+    "$(list_of "$CFG" local ungatedTools | /usr/bin/grep -c read_file)|$(list_of "$CFG" local ungatedTools | /usr/bin/grep -c execute_command)|$(list_of "$CFG" local ungatedTools | /usr/bin/grep -c write_file)"
 generate --auto-approve
 check "with it, nothing asks: no network, so nothing could be sent out" "-|-|-" \
     "$(list_of "$CFG" local gatedTools)|$(list_of "$CFG" pdf gatedTools)|$(list_of "$CFG" time gatedTools)"
 check "  and nothing is held back"             "-|-" "$(list_of "$CFG" local gatedOnlyAfterOutsideContent)|$(list_of "$CFG" pdf gatedOnlyAfterOutsideContent)"
+check "  the tools Auto Mode lets run are named, an unknown one still asks" "true true|true true|true true|1" \
+    "$(gated_split "$CFG")|$(list_of "$CFG" local ungatedTools | /usr/bin/grep -c execute_command)"
 
 section "the policy written into the config, network on"
 cad_call mcp_prefs_set_bool allow-network true
@@ -127,6 +137,7 @@ generate --auto-approve
 check "with Auto Mode the shell, which reaches the network, is held back" "execute_command|execute_command" \
     "$(list_of "$CFG" local gatedTools)|$(list_of "$CFG" local gatedOnlyAfterOutsideContent)"
 check "  the file tools run without asking"     "0" "$(list_of "$CFG" local gatedTools | /usr/bin/grep -c -e write_file -e edit_file -e delete_file)"
+check "  a held-back tool is not named as running without asking" "true true|true true|true true|true true" "$(gated_split "$CFG")"
 check "  the PDF tools too"                    "-" "$(list_of "$CFG" pdf gatedTools)"
 check "a page fetch is held back; a search is not" "fetch_content expand_link|fetch_content expand_link" \
     "$(list_of "$CFG" search gatedTools)|$(list_of "$CFG" search gatedOnlyAfterOutsideContent)"

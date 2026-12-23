@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # generate_mcp_configs.py
 # Writes the session's mlx-agent --mcp-config JSON - {"servers":[{name,command,args,
-# env?,gatedTools?}]} - plus the replay sandbox profile it references, both into the
+# env?,gatedTools?,defaultGated,ungatedTools?}]} - plus the replay sandbox profile it references, both into the
 # session dir. mlx-agent speaks MCP stdio directly, spawning each server with its
 # command+args (the mcp-proxy HTTP shim of the WebUI era is gone from this app).
 # Called by generate_stdio_mcp_config() in aichat.mcp.servers.library.sh.
@@ -730,8 +730,8 @@ def probe_tools(name, spec):
     return tools
 
 # ── Emit the mlx-agent --mcp-config JSON ──────────────────────────────────────
-# {"servers":[{name,command,args,env?,gatedTools?}]} from the servers constructed
-# above. A server that will not describe itself is omitted rather than written out
+# {"servers":[{name,command,args,env?,gatedTools?,defaultGated,ungatedTools?}]} from the
+# servers constructed above. A server that will not describe itself is omitted rather than written out
 # un-gated: it could not have served those tools anyway, and a config entry with no
 # gatedTools is indistinguishable from one whose tools are all genuinely read-only.
 # (Any prior config was already removed up at session_dir, before the first fallible
@@ -843,6 +843,17 @@ for name in server_order:
             entry["gatedOnlyAfterOutsideContent"] = held_back
     if gated:
         entry["gatedTools"] = gated
+    # gatedTools alone is an allowlist by omission: a tool this probe did not see (one the
+    # server offers only later, or gains with an update while a window is open) would run
+    # without asking. defaultGated turns that around for an mlx-agent that knows the key:
+    # every tool of the server asks, but for the ones named here, which are the tools this
+    # probe saw and decided need no question. gatedTools stays for an older mlx-agent, and
+    # for the readers of this file that pick the read-only servers by it.
+    entry["defaultGated"] = True
+    ungated = [tool_name for tool_name in dict.fromkeys(tool["name"] for tool in tools)
+               if tool_name not in gated]
+    if ungated:
+        entry["ungatedTools"] = ungated
     print(f"  {name}: {len(tools)} tool(s), {len(gated)} permission-gated")
     stdio_servers.append(entry)
 with open(out_abs, "w") as fh:
